@@ -693,7 +693,9 @@ impl ServerDb {
                     // Only the playlist owner can mutate or delete their playlist.
                     continue;
                 }
-                if pl.updated_at < existing_updated {
+                if pl.updated_at <= existing_updated {
+                    // Strictly newer timestamp required so a stale/re-indexed client
+                    // with an equal timestamp can never wipe intact server playlists.
                     continue;
                 }
                 tx.execute(

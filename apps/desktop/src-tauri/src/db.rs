@@ -264,11 +264,52 @@ impl Database {
         query_folders(&conn)
     }
 
-    /// Removes a registered folder and cascades deletion to tracks belonging solely to it.
+    /// Removes a registered folder while preserving any server-synced tracks (converting them to
+    /// remote tracks so playlists, favorites, edits, and play stats are never destroyed by CASCADE).
     pub fn remove_folder(&self, folder_id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+        // Detach synced tracks from this folder before deleting the folder row so
+        // `tracks.folder_id ON DELETE CASCADE` -> `playlist_tracks ON DELETE CASCADE`
+        // never wipes out playlists, favorites, edits, or play stats.
+        let synced_rows: Vec<(String, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, server_track_id
+                     FROM tracks
+                     WHERE folder_id = ?1 AND server_track_id IS NOT NULL",
+                )
+                .map_err(|e| e.to_string())?;
+            collect_rows(&mut stmt, params![folder_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        };
+
+        for (track_id, srv_id) in synced_rows {
+            let remote_path = format!("remote://{srv_id}");
+            let conflict_exists: bool = tx
+                .query_row(
+                    "SELECT 1 FROM tracks WHERE LOWER(file_path) = LOWER(?1) AND id != ?2",
+                    params![remote_path, track_id],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .unwrap_or(false);
+
+            if !conflict_exists {
+                tx.execute(
+                    "UPDATE tracks
+                     SET folder_id = NULL, is_remote = 1, file_path = ?1
+                     WHERE id = ?2",
+                    params![remote_path, track_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+
+        tx.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])
             .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -383,6 +424,43 @@ impl Database {
             .map_err(|e| e.to_string())?;
 
             return Ok((existing_id, UpsertOutcome::Updated));
+        }
+
+        // If a previously detached/remote track matches this local file's exact metadata & size
+        // (e.g. after removing and re-adding a music folder), re-attach it in place to keep
+        // playlists, favorites, edits, and play stats intact instead of minting a duplicate UUID.
+        if let Some(remote_id) = conn
+            .query_row(
+                "SELECT id FROM tracks
+                 WHERE is_remote = 1
+                   AND file_size = ?1
+                   AND LOWER(title) = LOWER(?2)
+                   AND LOWER(artist) = LOWER(?3)
+                 LIMIT 1",
+                params![scanned.file_size as i64, scanned.title, scanned.artist],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        {
+            conn.execute(
+                "UPDATE tracks SET
+                    folder_id = COALESCE(?1, folder_id),
+                    file_path = ?2,
+                    is_remote = 0,
+                    modified_at = ?3,
+                    cover_hash = COALESCE(?4, cover_hash)
+                 WHERE id = ?5",
+                params![
+                    folder_id,
+                    scanned.file_path,
+                    scanned.modified_at,
+                    scanned.cover_hash,
+                    remote_id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok((remote_id, UpsertOutcome::Updated));
         }
 
         let id = Uuid::new_v4().to_string();
@@ -1834,5 +1912,51 @@ mod tests {
         let removed = db.prune_remote_tracks_not_in(&[]).unwrap();
         assert_eq!(removed, 1);
         assert!(db.get_library_snapshot().unwrap().tracks.is_empty());
+    }
+
+    #[test]
+    fn removing_and_readding_folder_preserves_synced_playlists() {
+        let db = Database::from_connection(Connection::open_in_memory().unwrap()).unwrap();
+        let folder = db.register_folder(r"C:\Music").unwrap();
+        let scanned = ScannedTrack {
+            file_path: r"C:\Music\song.mp3".into(),
+            title: "My Track".into(),
+            artist: "My Artist".into(),
+            album: "My Album".into(),
+            album_artist: None,
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: None,
+            duration_ms: 180_000,
+            format: "mp3".into(),
+            bitrate_kbps: Some(320),
+            file_size: 4_500_000,
+            modified_at: 1_700_000_000,
+            cover_hash: None,
+        };
+        let (track_id, _) = db.upsert_track(Some(&folder.id), &scanned, None).unwrap();
+        db.set_track_server_id(&track_id, "srv-keep-1").unwrap();
+        db.toggle_favorite(&track_id).unwrap();
+
+        let pl = db.create_playlist("Party", "", "custom", None).unwrap();
+        db.add_tracks_to_playlist(&pl.id, std::slice::from_ref(&track_id))
+            .unwrap();
+
+        // Remove folder: synced track detaches cleanly to remote instead of cascading deletion.
+        db.remove_folder(&folder.id).unwrap();
+        let after_remove = db.get_library_snapshot().unwrap();
+        assert_eq!(after_remove.playlists[0].track_count, 1);
+        assert_eq!(after_remove.tracks[0].is_favorite, true);
+        assert_eq!(after_remove.tracks[0].file_path, "remote://srv-keep-1");
+
+        // Re-add folder: track re-attaches in place with original UUID and playlist membership intact.
+        let folder2 = db.register_folder(r"C:\Music").unwrap();
+        let (reattached_id, _) = db.upsert_track(Some(&folder2.id), &scanned, None).unwrap();
+        assert_eq!(reattached_id, track_id);
+        let after_readd = db.get_library_snapshot().unwrap();
+        assert_eq!(after_readd.tracks.len(), 1);
+        assert_eq!(after_readd.tracks[0].file_path, r"C:\Music\song.mp3");
+        assert_eq!(after_readd.playlists[0].track_count, 1);
     }
 }

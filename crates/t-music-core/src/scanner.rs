@@ -72,9 +72,32 @@ pub fn extract_track_metadata(
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_else(|| "audio".to_string());
 
-    let tagged_file = Probe::open(path)?
-        .options(ParseOptions::new())
-        .read()?;
+    let probed = Probe::open(path)
+        .ok()
+        .and_then(|p| p.guess_file_type().ok())
+        .and_then(|p| p.options(ParseOptions::new()).read().ok());
+
+    let Some(tagged_file) = probed else {
+        // Fallback for files with malformed/unsupported metadata tags so they still index cleanly.
+        let track = ScannedTrack {
+            file_path: path.to_string_lossy().into_owned(),
+            title: fallback_title,
+            artist: "Unknown Artist".to_string(),
+            album: "Unknown Album".to_string(),
+            album_artist: None,
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: None,
+            duration_ms: 0,
+            format,
+            bitrate_kbps: None,
+            file_size,
+            modified_at,
+            cover_hash: None,
+        };
+        return Ok((track, None));
+    };
 
     let properties = tagged_file.properties();
     let duration_ms = properties.duration().as_millis() as u64;

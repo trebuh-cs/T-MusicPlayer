@@ -405,14 +405,38 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void refreshLibrary(true).catch((err) => {
-      setSettingsHydrated(true);
-      setBannerMsg(String(err));
-    });
+    let cancelled = false;
+    void refreshLibrary(true)
+      .then(async () => {
+        if (cancelled) return;
+        // Silently pick up newly added/changed audio files on startup so users never need
+        // to remove/re-add a folder to discover new tracks.
+        try {
+          const report = await api.rescanLibrary();
+          if (
+            !cancelled &&
+            (report.tracks_added > 0 ||
+              report.tracks_updated > 0 ||
+              report.tracks_removed > 0)
+          ) {
+            await refreshLibrary(false);
+            scheduleAutoSyncRef.current(2500);
+          }
+        } catch {
+          // Non-fatal background rescan error
+        }
+      })
+      .catch((err) => {
+        setSettingsHydrated(true);
+        setBannerMsg(String(err));
+      });
     void api
       .isWindowFullscreen()
       .then(setIsFullscreen)
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [refreshLibrary]);
 
   useEffect(() => {
