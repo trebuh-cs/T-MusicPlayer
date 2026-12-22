@@ -58,6 +58,8 @@ pub struct Track {
     pub trim_start_ms: u64,
     #[serde(default)]
     pub trim_end_ms: Option<u64>,
+    #[serde(default)]
+    pub loudness_lufs: Option<f32>,
 }
 
 /// Raw metadata extracted from an audio file before database assignment.
@@ -147,6 +149,71 @@ pub struct ScanReport {
     pub tracks_updated: usize,
     pub tracks_removed: usize,
     pub total_tracks: usize,
+}
+
+/// Lightweight track summary used inside the Library Health & Duplicate Inspector.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HealthTrackItem {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub file_path: String,
+    pub format: String,
+    pub bitrate_kbps: Option<u32>,
+    pub file_size: u64,
+    pub duration_ms: u64,
+    pub is_favorite: bool,
+    pub is_remote: bool,
+    pub playlist_count: usize,
+    pub cover_hash: Option<String>,
+    pub loudness_lufs: Option<f32>,
+}
+
+/// Exact duplicate group sharing the same SHA-256 content hash.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExactDuplicateGroup {
+    pub content_hash: String,
+    pub tracks: Vec<HealthTrackItem>,
+}
+
+/// Near-duplicate group sharing normalized title + artist (different file hashes/bitrates).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NearDuplicateGroup {
+    pub normalized_key: String,
+    pub display_label: String,
+    pub tracks: Vec<HealthTrackItem>,
+}
+
+/// Audio file whose extension does not match its actual container magic bytes (e.g. M4A saved as `.mp3`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MisnamedContainerIssue {
+    pub track: HealthTrackItem,
+    pub current_ext: String,
+    pub detected_ext: String,
+}
+
+/// Full diagnostics report for the Library Health & Duplicate Inspector.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LibraryHealthReport {
+    pub total_tracks: usize,
+    pub analyzed_loudness_count: usize,
+    pub unanalyzed_loudness_count: usize,
+    pub exact_duplicates: Vec<ExactDuplicateGroup>,
+    pub near_duplicates: Vec<NearDuplicateGroup>,
+    pub misnamed_containers: Vec<MisnamedContainerIssue>,
+    pub missing_files: Vec<HealthTrackItem>,
+    pub missing_metadata: Vec<HealthTrackItem>,
+    pub missing_artwork_count: usize,
+    pub low_bitrate_tracks: Vec<HealthTrackItem>,
+}
+
+/// Summary returned after batch loudness analysis.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoudnessAnalysisReport {
+    pub analyzed: usize,
+    pub failed: usize,
+    pub total_remaining: usize,
 }
 
 /// Authenticated home server user profile.

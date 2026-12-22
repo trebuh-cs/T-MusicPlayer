@@ -26,6 +26,7 @@ export interface Track {
   edit_gain_db: number;
   trim_start_ms: number;
   trim_end_ms: number | null;
+  loudness_lufs?: number | null;
 }
 
 export interface AutoPlaylistConfig {
@@ -42,6 +43,7 @@ export interface TrackEditDraft {
   gain_db: number;
   trim_start_ms: number;
   trim_end_ms: number | null;
+  loudness_lufs?: number | null;
 }
 
 export interface Playlist {
@@ -110,6 +112,8 @@ export type ActiveView =
   | { kind: "library" }
   | { kind: "favorites" }
   | { kind: "auto" }
+  | { kind: "stats" }
+  | { kind: "health" }
   | { kind: "playlist"; playlistId: string }
   | { kind: "sync" };
 
@@ -193,6 +197,67 @@ export interface SyncSummary {
   synced_playlists: number;
   synced_favorites: number;
   server_time: number;
+}
+
+export interface HealthTrackItem {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  file_path: string;
+  format: string;
+  bitrate_kbps: number | null;
+  file_size: number;
+  duration_ms: number;
+  is_favorite: boolean;
+  is_remote: boolean;
+  playlist_count: number;
+  cover_hash: string | null;
+  loudness_lufs: number | null;
+}
+
+export interface ExactDuplicateGroup {
+  content_hash: string;
+  tracks: HealthTrackItem[];
+}
+
+export interface NearDuplicateGroup {
+  normalized_key: string;
+  display_label: string;
+  tracks: HealthTrackItem[];
+}
+
+export interface MisnamedContainerIssue {
+  track: HealthTrackItem;
+  current_ext: string;
+  detected_ext: string;
+}
+
+export interface LibraryHealthReport {
+  total_tracks: number;
+  analyzed_loudness_count: number;
+  unanalyzed_loudness_count: number;
+  exact_duplicates: ExactDuplicateGroup[];
+  near_duplicates: NearDuplicateGroup[];
+  misnamed_containers: MisnamedContainerIssue[];
+  missing_files: HealthTrackItem[];
+  missing_metadata: HealthTrackItem[];
+  missing_artwork_count: number;
+  low_bitrate_tracks: HealthTrackItem[];
+}
+
+export interface LoudnessAnalysisReport {
+  analyzed: number;
+  failed: number;
+  total_remaining: number;
+}
+
+export interface LoudnessProgressEvent {
+  current: number;
+  total: number;
+  analyzed: number;
+  failed: number;
+  done: boolean;
 }
 
 export interface SyncProgressEvent {

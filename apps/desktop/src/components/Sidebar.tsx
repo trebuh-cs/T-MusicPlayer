@@ -1,5 +1,6 @@
 import { memo, useState } from "react";
 import {
+  BarChart3,
   Disc3,
   FolderMinus,
   FolderOpen,
@@ -8,6 +9,7 @@ import {
   Music2,
   Plus,
   Server,
+  ShieldCheck,
   Sparkles,
   Upload,
 } from "lucide-react";
@@ -154,6 +156,38 @@ export const Sidebar = memo(function Sidebar({
           </span>
           <span className="text-[11px] text-[var(--text-muted)] font-mono-num">
             {isAutoMixActive ? "MIX" : autoEligibleCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectView({ kind: "stats" })}
+          className={navItemClass(activeView.kind === "stats")}
+        >
+          <span className="flex items-center gap-2.5">
+            <BarChart3
+              className="w-4 h-4"
+              style={{
+                color: activeView.kind === "stats" ? "var(--accent)" : undefined,
+              }}
+            />
+            Stats · T-Wrapped
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectView({ kind: "health" })}
+          className={navItemClass(activeView.kind === "health")}
+        >
+          <span className="flex items-center gap-2.5">
+            <ShieldCheck
+              className="w-4 h-4"
+              style={{
+                color: activeView.kind === "health" ? "var(--accent)" : undefined,
+              }}
+            />
+            Library Health
           </span>
         </button>
 

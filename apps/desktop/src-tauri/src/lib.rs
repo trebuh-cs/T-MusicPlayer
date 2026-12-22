@@ -4,6 +4,7 @@ mod commands;
 mod db;
 mod sync;
 mod wallpaper;
+mod watcher;
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -16,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use crate::db::Database;
 use crate::wallpaper::{MonitorInfo, WallpaperManager};
+use crate::watcher::FolderWatcherManager;
 
 const MAX_STREAM_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -136,7 +138,10 @@ pub fn run() {
                 .map_err(|e| format!("Could not resolve app data directory: {e}"))?;
             let db_path = app_data_dir.join("t-music-library.db");
             let database = Database::open(&db_path)?;
+            let initial_folders = database.list_folders().unwrap_or_default();
+            let folder_watcher = FolderWatcherManager::start(app.handle().clone(), initial_folders);
             app.manage(database);
+            app.manage(folder_watcher);
             app.manage(WallpaperManager::new());
             app.manage(WallpaperFftBuffer(Mutex::new([0u8; 256])));
             app.manage(WallpaperPayloadState(Mutex::new(None)));
@@ -187,6 +192,12 @@ pub fn run() {
             commands::reset_track_edit,
             commands::reveal_track_in_explorer,
             commands::export_track_as_mp3,
+            commands::analyze_track_loudness,
+            commands::analyze_library_loudness,
+            commands::analyze_library_health,
+            commands::resolve_duplicate_track,
+            commands::fix_misnamed_track_extension,
+            commands::prune_missing_tracks,
             list_monitors,
             is_wallpaper_mode,
             set_wallpaper_mode,
@@ -203,6 +214,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            app_handle.state::<FolderWatcherManager>().stop();
             let wp = app_handle.state::<WallpaperManager>();
             let _ = wp.exit(app_handle, false);
         }

@@ -419,9 +419,10 @@ export const PlayerBar = memo(function PlayerBar({
                 setShowEq((v) => !v);
                 setShowSpeed(false);
               }}
-              title="3-Band Equalizer"
+              title="3-Band Equalizer & Auto Volume (LUFS)"
               className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                 showEq ||
+                engine.normalizeLoudness ||
                 engine.eq.bass !== 0 ||
                 engine.eq.mid !== 0 ||
                 engine.eq.treble !== 0
@@ -433,7 +434,7 @@ export const PlayerBar = memo(function PlayerBar({
             </button>
 
             {showEq && (
-              <div className="absolute right-0 bottom-11 z-40 w-60 p-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl space-y-3">
+              <div className="absolute right-0 bottom-11 z-40 w-64 p-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-[var(--text-primary)]">
                     3-Band EQ
@@ -479,6 +480,61 @@ export const PlayerBar = memo(function PlayerBar({
                     />
                   </div>
                 ))}
+
+                <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      Auto Volume (LUFS)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => engine.setNormalizeLoudness(!engine.normalizeLoudness)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                        engine.normalizeLoudness
+                          ? "bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]"
+                          : "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      {engine.normalizeLoudness ? "ON" : "OFF"}
+                    </button>
+                  </div>
+
+                  {engine.normalizeLoudness && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] font-mono-num">
+                        <span className="text-[var(--text-secondary)]">Target</span>
+                        <span className="text-[var(--accent)]">{engine.targetLufs} LUFS</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-20}
+                        max={-10}
+                        step={1}
+                        value={engine.targetLufs}
+                        onChange={(e) => engine.setTargetLufs(Number(e.target.value))}
+                        className="t-slider w-full"
+                        style={{
+                          background: "var(--bg-surface)",
+                          borderRadius: 9999,
+                          height: 5,
+                        }}
+                      />
+                      {track && typeof track.loudness_lufs === "number" && (
+                        <div className="text-[10px] font-mono-num text-[var(--text-muted)]">
+                          Track: {track.loudness_lufs.toFixed(1)} LUFS (
+                          {(() => {
+                            const d = Math.max(
+                              -12,
+                              Math.min(9, engine.targetLufs - track.loudness_lufs)
+                            );
+                            return `${d >= 0 ? "+" : ""}${d.toFixed(1)} dB`;
+                          })()}
+                          )
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

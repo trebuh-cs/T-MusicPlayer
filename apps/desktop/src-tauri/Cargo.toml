@@ -17,6 +17,7 @@ base64 = "0.22"
 chrono = "0.4"
 dirs = "5"
 http = "1"
+notify = "7"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

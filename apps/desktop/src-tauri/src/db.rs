@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use t_music_core::models::{
-    AutoPlaylistConfig, MusicFolder, Playlist, ScannedTrack, ServerTrack,
+    AutoPlaylistConfig, HealthTrackItem, MusicFolder, Playlist, ScannedTrack, ServerTrack,
     SyncFavoritePayload, SyncPlaylistPayload, SyncTrackEditPayload, SyncTrackStatsPayload, Track,
 };
 use t_music_core::scanner::ExtractedCover;
@@ -187,6 +187,7 @@ impl Database {
             "ALTER TABLE tracks ADD COLUMN stats_updated_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE playlists ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE playlists ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tracks ADD COLUMN loudness_lufs REAL",
         ] {
             let _ = conn.execute(migration, []);
         }
@@ -1468,6 +1469,241 @@ impl Database {
         .optional()
         .map_err(|e| e.to_string())
     }
+
+    /// Persists measured integrated loudness (LUFS) for a track and returns the updated Track.
+    pub fn set_track_loudness(&self, track_id: &str, lufs: f32) -> Result<Track, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE tracks SET loudness_lufs = ?1 WHERE id = ?2",
+            params![lufs as f64, track_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.query_row(
+            &format!("SELECT {TRACK_SELECT_COLUMNS} FROM tracks t WHERE t.id = ?1"),
+            params![track_id],
+            map_track_row,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Returns `(id, file_path)` for all local tracks that do not yet have a measured LUFS value.
+    pub fn list_tracks_needing_loudness(&self) -> Result<Vec<(String, String)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, file_path FROM tracks
+                 WHERE is_remote = 0 AND loudness_lufs IS NULL
+                 ORDER BY added_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        collect_rows(&mut stmt, [], |r| Ok((r.get(0)?, r.get(1)?)))
+    }
+
+    /// Returns a single track's `(file_path, is_remote, loudness_lufs)`.
+    pub fn get_track_loudness_info(
+        &self,
+        track_id: &str,
+    ) -> Result<Option<(String, bool, Option<f32>)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT file_path, is_remote, loudness_lufs FROM tracks WHERE id = ?1",
+            params![track_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get::<_, Option<f64>>(2)?.map(|v| v as f32),
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    /// Lists all tracks with playlist reference count & content hash for Library Health inspection.
+    pub fn list_health_tracks(&self) -> Result<Vec<(HealthTrackItem, Option<String>)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.id, t.title, t.artist, t.album, t.file_path, t.format,
+                        t.bitrate_kbps, t.file_size, t.duration_ms, t.is_favorite,
+                        t.is_remote, t.cover_hash, t.loudness_lufs, t.content_hash,
+                        COUNT(pt.playlist_id) AS pl_count
+                 FROM tracks t
+                 LEFT JOIN playlist_tracks pt ON pt.track_id = t.id
+                 GROUP BY t.id
+                 ORDER BY LOWER(t.artist) ASC, LOWER(t.title) ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        collect_rows(&mut stmt, [], |row| {
+            let item = HealthTrackItem {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                artist: row.get(2)?,
+                album: row.get(3)?,
+                file_path: row.get(4)?,
+                format: row.get(5)?,
+                bitrate_kbps: row.get::<_, Option<i64>>(6)?.map(|v| v.max(0) as u32),
+                file_size: row.get::<_, i64>(7)?.max(0) as u64,
+                duration_ms: row.get::<_, i64>(8)?.max(0) as u64,
+                is_favorite: row.get::<_, i64>(9)? != 0,
+                is_remote: row.get::<_, i64>(10)? != 0,
+                cover_hash: row.get(11)?,
+                loudness_lufs: row.get::<_, Option<f64>>(12)?.map(|v| v as f32),
+                playlist_count: row.get::<_, i64>(14)?.max(0) as usize,
+            };
+            let content_hash: Option<String> = row.get(13)?;
+            Ok((item, content_hash))
+        })
+    }
+
+    /// Safely removes a duplicate track (`remove_id`) after migrating all its playlist memberships,
+    /// favorite flag, and play stats onto `keep_id`. Returns `(removed_file_path, was_remote)`.
+    pub fn merge_and_remove_duplicate_track(
+        &self,
+        keep_id: &str,
+        remove_id: &str,
+    ) -> Result<(String, bool), String> {
+        if keep_id == remove_id {
+            return Err("Cannot merge a track with itself".to_string());
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+        let (rem_path, rem_remote, rem_fav, rem_plays, rem_manual, rem_skips, rem_srv): (
+            String,
+            bool,
+            bool,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+        ) = tx
+            .query_row(
+                "SELECT file_path, is_remote, is_favorite, play_count, manual_play_count, skip_count, server_track_id
+                 FROM tracks WHERE id = ?1",
+                params![remove_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get::<_, i64>(1)? != 0,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Duplicate track no longer exists".to_string())?;
+
+        let keep_exists: bool = tx
+            .query_row(
+                "SELECT 1 FROM tracks WHERE id = ?1",
+                params![keep_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false);
+        if !keep_exists {
+            return Err("Target track to keep does not exist".to_string());
+        }
+
+        // Transfer playlist memberships from `remove_id` -> `keep_id`
+        let memberships: Vec<(String, i64, i64)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT playlist_id, position, added_at
+                     FROM playlist_tracks WHERE track_id = ?1",
+                )
+                .map_err(|e| e.to_string())?;
+            collect_rows(&mut stmt, params![remove_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+        };
+        let now = Utc::now().timestamp();
+        for (pl_id, pos, added_at) in memberships {
+            tx.execute(
+                "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![pl_id, keep_id, pos, added_at],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+                params![now, pl_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        // Preserve favorite status & combine play counts on the kept track
+        tx.execute(
+            "UPDATE tracks
+             SET is_favorite = CASE WHEN ?1 != 0 THEN 1 ELSE is_favorite END,
+                 play_count = play_count + ?2,
+                 manual_play_count = manual_play_count + ?3,
+                 skip_count = skip_count + ?4,
+                 server_track_id = COALESCE(server_track_id, ?5),
+                 stats_updated_at = ?6
+             WHERE id = ?7",
+            params![
+                if rem_fav { 1 } else { 0 },
+                rem_plays.max(0),
+                rem_manual.max(0),
+                rem_skips.max(0),
+                rem_srv,
+                now,
+                keep_id,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        tx.execute("DELETE FROM tracks WHERE id = ?1", params![remove_id])
+            .map_err(|e| e.to_string())?;
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((rem_path, rem_remote))
+    }
+
+    /// Updates a track's `file_path` and `format` in-place (preserving UUID & playlists) after renaming.
+    pub fn update_track_file_path_and_format(
+        &self,
+        track_id: &str,
+        new_path: &str,
+        new_format: &str,
+    ) -> Result<Track, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE tracks SET file_path = ?1, format = ?2 WHERE id = ?3",
+            params![new_path, new_format, track_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.query_row(
+            &format!("SELECT {TRACK_SELECT_COLUMNS} FROM tracks t WHERE t.id = ?1"),
+            params![track_id],
+            map_track_row,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Deletes local tracks by ID (used when pruning missing/broken files from Health Inspector).
+    pub fn delete_tracks_by_ids(&self, track_ids: &[String]) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut removed = 0usize;
+        for id in track_ids {
+            let n = tx
+                .execute("DELETE FROM tracks WHERE id = ?1 AND is_remote = 0", params![id])
+                .map_err(|e| e.to_string())?;
+            removed += n;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(removed)
+    }
 }
 
 const TRACK_SELECT_COLUMNS: &str = "
@@ -1476,7 +1712,7 @@ const TRACK_SELECT_COLUMNS: &str = "
     t.format, t.bitrate_kbps, t.file_size, t.modified_at, t.cover_hash,
     t.play_count, t.manual_play_count, t.skip_count, t.auto_excluded, t.last_played_at,
     t.is_favorite, t.added_at,
-    t.edit_speed, t.edit_gain_db, t.trim_start_ms, t.trim_end_ms
+    t.edit_speed, t.edit_gain_db, t.trim_start_ms, t.trim_end_ms, t.loudness_lufs
 ";
 
 fn map_track_row(row: &Row<'_>) -> rusqlite::Result<Track> {
@@ -1508,6 +1744,7 @@ fn map_track_row(row: &Row<'_>) -> rusqlite::Result<Track> {
         edit_gain_db: row.get::<_, f64>(24)? as f32,
         trim_start_ms: row.get::<_, i64>(25)?.max(0) as u64,
         trim_end_ms: row.get::<_, Option<i64>>(26)?.map(|v| v.max(0) as u64),
+        loudness_lufs: row.get::<_, Option<f64>>(27)?.map(|v| v as f32),
     })
 }
 

@@ -15,6 +15,8 @@ export interface HydrateAudioPrefs {
   eq?: EqSettings;
   shuffle?: boolean;
   repeat?: RepeatMode;
+  normalizeLoudness?: boolean;
+  targetLufs?: number;
 }
 
 export interface TimeSnapshot {
@@ -35,6 +37,8 @@ export interface AudioEngineState {
   shuffle: boolean;
   repeat: RepeatMode;
   eq: EqSettings;
+  normalizeLoudness: boolean;
+  targetLufs: number;
   audioError: string | null;
   analyserRef: React.RefObject<AnalyserNode | null>;
   getTimeSnapshot: () => TimeSnapshot;
@@ -53,6 +57,8 @@ export interface AudioEngineState {
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   setEq: (eq: EqSettings) => void;
+  setNormalizeLoudness: (enabled: boolean) => void;
+  setTargetLufs: (lufs: number) => void;
   hydratePreferences: (prefs: HydrateAudioPrefs) => void;
   setLiveEditPreview: (trackId: string, edit: TrackEditDraft | null) => void;
   updateTrackInPlayback: (updated: Track) => void;
@@ -88,6 +94,8 @@ export function useAudioEngine(
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<RepeatMode>("off");
   const [eq, setEqState] = useState<EqSettings>(DEFAULT_EQ);
+  const [normalizeLoudness, setNormalizeLoudnessState] = useState(false);
+  const [targetLufs, setTargetLufsState] = useState(-14);
   const [audioError, setAudioError] = useState<string | null>(null);
 
   const timeSnapshotRef = useRef<TimeSnapshot>({ currentTime: 0, duration: 0 });
@@ -142,6 +150,11 @@ export function useAudioEngine(
   playbackRateRef.current = playbackRate;
   const eqRef = useRef(eq);
   eqRef.current = eq;
+  const normalizeLoudnessRef = useRef(normalizeLoudness);
+  normalizeLoudnessRef.current = normalizeLoudness;
+  const targetLufsRef = useRef(targetLufs);
+  targetLufsRef.current = targetLufs;
+  const loudnessInflightRef = useRef<Set<string>>(new Set());
   const resolveTrackUrlRef = useRef(resolveTrackUrl);
   resolveTrackUrlRef.current = resolveTrackUrl;
   const onTrackPlayRecordedRef = useRef(onTrackPlayRecorded);
@@ -178,11 +191,19 @@ export function useAudioEngine(
 
       const gainNode = trackGainNodeRef.current;
       if (gainNode) {
-        const gainDb = edit ? Math.max(-18, Math.min(12, edit.gain_db)) : 0;
-        const linear = Math.pow(10, gainDb / 20);
+        const editGainDb = edit ? Math.max(-18, Math.min(12, edit.gain_db)) : 0;
+        const normGainDb =
+          normalizeLoudnessRef.current &&
+          track &&
+          typeof track.loudness_lufs === "number" &&
+          Number.isFinite(track.loudness_lufs)
+            ? Math.max(-12, Math.min(9, targetLufsRef.current - track.loudness_lufs))
+            : 0;
+        const totalGainDb = Math.max(-24, Math.min(14, editGainDb + normGainDb));
+        const linear = Math.pow(10, totalGainDb / 20);
         const ctx = audioCtxRef.current;
         if (ctx && ctx.state === "running") {
-          gainNode.gain.setTargetAtTime(linear, ctx.currentTime, 0.015);
+          gainNode.gain.setTargetAtTime(linear, ctx.currentTime, 0.02);
         } else {
           gainNode.gain.value = linear;
         }
@@ -272,6 +293,37 @@ export function useAudioEngine(
             .recordPlay(track.id, isManual)
             .then((updated) => onTrackPlayRecordedRef.current?.(updated, isManual))
             .catch(() => onTrackPlayRecordedRef.current?.(track, isManual));
+
+          // Lazy on-play loudness measurement when normalization is enabled and track isn't measured yet
+          if (
+            normalizeLoudnessRef.current &&
+            (track.loudness_lufs === undefined || track.loudness_lufs === null) &&
+            !track.file_path.startsWith("remote://") &&
+            !loudnessInflightRef.current.has(track.id)
+          ) {
+            loudnessInflightRef.current.add(track.id);
+            void api
+              .analyzeTrackLoudness(track.id)
+              .then((measured) => {
+                setQueue((prev) => prev.map((t) => (t.id === measured.id ? measured : t)));
+                setNowPlaying((prev) =>
+                  prev?.kind === "track" && prev.track.id === measured.id
+                    ? { kind: "track", track: measured }
+                    : prev
+                );
+                if (
+                  nowPlayingRef.current?.kind === "track" &&
+                  nowPlayingRef.current.track.id === measured.id
+                ) {
+                  nowPlayingRef.current = { kind: "track", track: measured };
+                  applyTrackPlaybackParams(measured);
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                loudnessInflightRef.current.delete(track.id);
+              });
+          }
         })
         .catch((err) => {
           setIsPlaying(false);
@@ -548,6 +600,29 @@ export function useAudioEngine(
     }
   }, []);
 
+  const setNormalizeLoudness = useCallback(
+    (enabled: boolean) => {
+      normalizeLoudnessRef.current = enabled;
+      setNormalizeLoudnessState(enabled);
+      const activeTrack =
+        nowPlayingRef.current?.kind === "track" ? nowPlayingRef.current.track : null;
+      applyTrackPlaybackParams(activeTrack);
+    },
+    [applyTrackPlaybackParams]
+  );
+
+  const setTargetLufs = useCallback(
+    (lufs: number) => {
+      const clamped = Math.max(-20, Math.min(-10, Math.round(lufs)));
+      targetLufsRef.current = clamped;
+      setTargetLufsState(clamped);
+      const activeTrack =
+        nowPlayingRef.current?.kind === "track" ? nowPlayingRef.current.track : null;
+      applyTrackPlaybackParams(activeTrack);
+    },
+    [applyTrackPlaybackParams]
+  );
+
   const hydratePreferences = useCallback(
     (prefs: HydrateAudioPrefs) => {
       if (typeof prefs.volume === "number" && Number.isFinite(prefs.volume)) {
@@ -578,6 +653,20 @@ export function useAudioEngine(
       }
       if (prefs.repeat === "off" || prefs.repeat === "all" || prefs.repeat === "one") {
         setRepeat(prefs.repeat);
+      }
+      if (typeof prefs.normalizeLoudness === "boolean") {
+        normalizeLoudnessRef.current = prefs.normalizeLoudness;
+        setNormalizeLoudnessState(prefs.normalizeLoudness);
+      }
+      if (typeof prefs.targetLufs === "number" && Number.isFinite(prefs.targetLufs)) {
+        const clamped = Math.max(-20, Math.min(-10, Math.round(prefs.targetLufs)));
+        targetLufsRef.current = clamped;
+        setTargetLufsState(clamped);
+      }
+      if (typeof prefs.normalizeLoudness === "boolean" || typeof prefs.targetLufs === "number") {
+        const activeTrack =
+          nowPlayingRef.current?.kind === "track" ? nowPlayingRef.current.track : null;
+        applyTrackPlaybackParams(activeTrack);
       }
     },
     [applyTrackPlaybackParams]
@@ -715,6 +804,8 @@ export function useAudioEngine(
       shuffle,
       repeat,
       eq,
+      normalizeLoudness,
+      targetLufs,
       audioError,
       analyserRef,
       getTimeSnapshot,
@@ -733,6 +824,8 @@ export function useAudioEngine(
       toggleShuffle,
       cycleRepeat,
       setEq,
+      setNormalizeLoudness,
+      setTargetLufs,
       hydratePreferences,
       setLiveEditPreview,
       updateTrackInPlayback,
@@ -751,6 +844,8 @@ export function useAudioEngine(
       shuffle,
       repeat,
       eq,
+      normalizeLoudness,
+      targetLufs,
       audioError,
       getTimeSnapshot,
       subscribeTime,
@@ -768,6 +863,8 @@ export function useAudioEngine(
       toggleShuffle,
       cycleRepeat,
       setEq,
+      setNormalizeLoudness,
+      setTargetLufs,
       hydratePreferences,
       setLiveEditPreview,
       updateTrackInPlayback,

@@ -5,9 +5,11 @@ import { AlertCircle, X } from "lucide-react";
 import { AutoPlaylistView } from "./components/AutoPlaylistView";
 import { CinematicOverlay } from "./components/CinematicOverlay";
 import { CinematicSettingsModal } from "./components/CinematicSettingsModal";
+import { HealthView } from "./components/HealthView";
 import { PlayerBar } from "./components/PlayerBar";
 import { ServerSyncView } from "./components/ServerSyncView";
 import { Sidebar } from "./components/Sidebar";
+import { StatsView } from "./components/StatsView";
 import { ThemeDrawer } from "./components/ThemeDrawer";
 import { TopBar } from "./components/TopBar";
 import { TrackEditorModal } from "./components/TrackEditorModal";
@@ -34,11 +36,13 @@ import {
   type CinematicConfig,
   type DesktopWallpaperPayload,
   type EqSettings,
+  type LoudnessProgressEvent,
   type MonitorInfo,
   type MusicFolder,
   type Playlist,
   type RepeatMode,
   type SavedVisualizerTheme,
+  type ScanReport,
   type SyncProgressEvent,
   type SyncSummary,
   type Track,
@@ -63,6 +67,8 @@ export function App() {
   const [playlistTracks, setPlaylistTracks] = useState<Track[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [isScanning, setIsScanning] = useState(false);
+  const [isAnalyzingLoudness, setIsAnalyzingLoudness] = useState(false);
+  const [loudnessProgress, setLoudnessProgress] = useState<LoudnessProgressEvent | null>(null);
 
   const [settingsHydrated, setSettingsHydrated] = useState(false);
   const [themeId, setThemeId] = useState("obsidian");
@@ -289,6 +295,12 @@ export function App() {
             : undefined,
         shuffle: s.shuffle !== undefined ? s.shuffle === "true" : undefined,
         repeat: parsedRepeat,
+        normalizeLoudness:
+          s.normalize_loudness !== undefined ? s.normalize_loudness === "true" : undefined,
+        targetLufs:
+          s.target_lufs !== undefined && Number.isFinite(Number(s.target_lufs))
+            ? Number(s.target_lufs)
+            : undefined,
       });
 
       setSettingsHydrated(true);
@@ -400,6 +412,46 @@ export function App() {
     };
   }, []);
 
+  // Listen to real-time Folder Watcher events (`library-changed`) & batch loudness progress
+  useEffect(() => {
+    let cancelled = false;
+    let unlistenWatch: (() => void) | undefined;
+    let unlistenLufs: (() => void) | undefined;
+
+    void listen<ScanReport>("library-changed", (event) => {
+      if (cancelled) return;
+      const r = event.payload;
+      void refreshLibrary(false).then(() => {
+        if (cancelled) return;
+        scheduleAutoSyncRef.current(2500);
+        const parts: string[] = [];
+        if (r.tracks_added > 0) parts.push(`+${r.tracks_added} added`);
+        if (r.tracks_updated > 0) parts.push(`${r.tracks_updated} updated`);
+        if (r.tracks_removed > 0) parts.push(`-${r.tracks_removed} removed`);
+        if (parts.length > 0) {
+          setBannerMsg(`Live Folder Watcher: ${parts.join(", ")}.`);
+        }
+      });
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenWatch = fn;
+    });
+
+    void listen<LoudnessProgressEvent>("loudness-progress", (event) => {
+      if (cancelled) return;
+      setLoudnessProgress(event.payload);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenLufs = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      unlistenWatch?.();
+      unlistenLufs?.();
+    };
+  }, [refreshLibrary]);
+
   useEffect(() => {
     let cancelled = false;
     void refreshLibrary(true)
@@ -473,6 +525,16 @@ export function App() {
     if (!settingsHydrated) return;
     scheduleSettingWrite("repeat", engine.repeat, true);
   }, [settingsHydrated, engine.repeat, scheduleSettingWrite]);
+
+  useEffect(() => {
+    if (!settingsHydrated) return;
+    scheduleSettingWrite("normalize_loudness", String(engine.normalizeLoudness), true);
+  }, [settingsHydrated, engine.normalizeLoudness, scheduleSettingWrite]);
+
+  useEffect(() => {
+    if (!settingsHydrated) return;
+    scheduleSettingWrite("target_lufs", String(engine.targetLufs));
+  }, [settingsHydrated, engine.targetLufs, scheduleSettingWrite]);
 
   useEffect(() => {
     if (!settingsHydrated) return;
@@ -875,6 +937,25 @@ export function App() {
     engine.playAutoMixTrack(picked);
   }, [autoConfig, engine, recentPlayIds, tracks]);
 
+  const handleAnalyzeLibraryLoudness = useCallback(async () => {
+    if (isAnalyzingLoudness) return;
+    setIsAnalyzingLoudness(true);
+    setLoudnessProgress(null);
+    try {
+      const report = await api.analyzeLibraryLoudness();
+      await refreshLibrary(false);
+      setBannerMsg(
+        `Loudness analysis complete: measured ${report.analyzed} tracks${
+          report.failed > 0 ? ` (${report.failed} skipped)` : ""
+        }.`
+      );
+    } catch (err) {
+      setBannerMsg(String(err));
+    } finally {
+      setIsAnalyzingLoudness(false);
+    }
+  }, [isAnalyzingLoudness, refreshLibrary]);
+
   const handleShufflePlay = (list: Track[]) => {
     if (list.length === 0) return;
     if (!engine.shuffle) engine.toggleShuffle();
@@ -1080,6 +1161,37 @@ export function App() {
                 void handleToggleAutoExcluded(track, excluded)
               }
               onToggleFavorite={(id) => void handleToggleFavorite(id)}
+            />
+          ) : activeView.kind === "stats" ? (
+            <StatsView
+              tracks={tracks}
+              playlists={playlists}
+              activeTrackId={activeTrackId}
+              onPlayTrack={(track, list) => engine.playTrack(track, list)}
+              onOpenPlaylist={(playlistId) => setActiveView({ kind: "playlist", playlistId })}
+              onToggleFavorite={(id) => void handleToggleFavorite(id)}
+              onToggleAutoExcluded={(track, excluded) =>
+                void handleToggleAutoExcluded(track, excluded)
+              }
+            />
+          ) : activeView.kind === "health" ? (
+            <HealthView
+              tracks={tracks}
+              normalizeLoudness={engine.normalizeLoudness}
+              targetLufs={engine.targetLufs}
+              isAnalyzingLoudness={isAnalyzingLoudness}
+              loudnessProgress={loudnessProgress}
+              onToggleNormalize={engine.setNormalizeLoudness}
+              onChangeTargetLufs={engine.setTargetLufs}
+              onAnalyzeLibraryLoudness={() => void handleAnalyzeLibraryLoudness()}
+              onPlayTrackById={(trackId) => {
+                const found = tracks.find((t) => t.id === trackId);
+                if (found) engine.playTrack(found, tracks);
+              }}
+              onLibraryMutated={(msg) => {
+                setBannerMsg(msg);
+                void refreshLibrary(false).then(() => scheduleAutoSync());
+              }}
             />
           ) : activeView.kind === "sync" ? (
             <ServerSyncView

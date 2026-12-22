@@ -4,7 +4,9 @@ import type {
   AutoPlaylistConfig,
   DetectedPlaylistFile,
   ImportPlaylistReport,
+  LibraryHealthReport,
   LibrarySnapshot,
+  LoudnessAnalysisReport,
   MonitorInfo,
   ParsedPlaylist,
   Playlist,
@@ -132,6 +134,18 @@ export const api = {
     invoke<void>("reveal_track_in_explorer", { trackId }),
   exportTrackAsMp3: (trackId: string, destPath: string) =>
     invoke<string>("export_track_as_mp3", { trackId, destPath }),
+  analyzeTrackLoudness: (trackId: string) =>
+    invoke<Track>("analyze_track_loudness", { trackId }),
+  analyzeLibraryLoudness: () =>
+    invoke<LoudnessAnalysisReport>("analyze_library_loudness"),
+  analyzeLibraryHealth: () =>
+    invoke<LibraryHealthReport>("analyze_library_health"),
+  resolveDuplicateTrack: (keepId: string, removeId: string, deleteFile: boolean) =>
+    invoke<void>("resolve_duplicate_track", { keepId, removeId, deleteFile }),
+  fixMisnamedTrackExtension: (trackId: string) =>
+    invoke<Track>("fix_misnamed_track_extension", { trackId }),
+  pruneMissingTracks: (trackIds: string[]) =>
+    invoke<number>("prune_missing_tracks", { trackIds }),
   listMonitors: () => invoke<MonitorInfo[]>("list_monitors"),
   isWallpaperMode: () => invoke<boolean>("is_wallpaper_mode"),
   setWallpaperMode: (enabled: boolean, monitorId: string | null) =>

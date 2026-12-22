@@ -1,5 +1,6 @@
 //! Shared core domain models, audio library scanner, and playlist parsers for T - MusicPlayer.
 
+pub mod loudness;
 pub mod models;
 pub mod scanner;
 pub mod wmp;
