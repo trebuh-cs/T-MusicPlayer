@@ -1,4 +1,4 @@
-//! Local SQLite persistence for tracks, deduplicated covers, playlists, radio favorites, and settings.
+//! Local SQLite persistence for tracks, deduplicated covers, playlists, and settings.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use t_music_core::models::{
-    AutoPlaylistConfig, MusicFolder, Playlist, RadioStation, ScannedTrack, ServerTrack,
+    AutoPlaylistConfig, MusicFolder, Playlist, ScannedTrack, ServerTrack,
     SyncFavoritePayload, SyncPlaylistPayload, SyncTrackEditPayload, SyncTrackStatsPayload, Track,
 };
 use t_music_core::scanner::ExtractedCover;
@@ -62,7 +62,6 @@ pub struct LibrarySnapshot {
     pub tracks: Vec<Track>,
     pub folders: Vec<MusicFolder>,
     pub playlists: Vec<Playlist>,
-    pub radio_favorites: Vec<RadioStation>,
     pub settings: HashMap<String, String>,
 }
 
@@ -164,17 +163,6 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_playlist_tracks_order
                 ON playlist_tracks(playlist_id, position);
 
-            CREATE TABLE IF NOT EXISTS radio_favorites (
-                station_uuid TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                url TEXT NOT NULL,
-                favicon TEXT,
-                country TEXT,
-                tags TEXT,
-                bitrate INTEGER,
-                added_at INTEGER NOT NULL
-            );
-
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -211,14 +199,13 @@ impl Database {
         Ok(())
     }
 
-    /// Returns the complete library state (tracks, folders, playlists, radio favorites, settings).
+    /// Returns the complete library state (tracks, folders, playlists, settings).
     pub fn get_library_snapshot(&self) -> Result<LibrarySnapshot, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         Ok(LibrarySnapshot {
             tracks: query_all_tracks(&conn)?,
             folders: query_folders(&conn)?,
             playlists: query_playlists(&conn)?,
-            radio_favorites: query_radio_favorites(&conn)?,
             settings: query_settings(&conn)?,
         })
     }
@@ -932,47 +919,6 @@ impl Database {
         self.get_playlist_tracks(playlist_id)
     }
 
-    /// Toggles a radio station in saved favorites; returns `true` if now favorited.
-    pub fn toggle_radio_favorite(&self, station: &RadioStation) -> Result<bool, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let exists: bool = conn
-            .query_row(
-                "SELECT 1 FROM radio_favorites WHERE station_uuid = ?1",
-                params![station.station_uuid],
-                |_| Ok(true),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?
-            .unwrap_or(false);
-
-        if exists {
-            conn.execute(
-                "DELETE FROM radio_favorites WHERE station_uuid = ?1",
-                params![station.station_uuid],
-            )
-            .map_err(|e| e.to_string())?;
-            return Ok(false);
-        }
-
-        let now = Utc::now().timestamp();
-        conn.execute(
-            "INSERT INTO radio_favorites (station_uuid, name, url, favicon, country, tags, bitrate, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                station.station_uuid,
-                station.name,
-                station.url,
-                station.favicon,
-                station.country,
-                station.tags,
-                station.bitrate,
-                now,
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(true)
-    }
-
     /// Persists a user setting key/value pair.
     pub fn save_setting(&self, key: &str, value: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -1665,28 +1611,6 @@ fn query_playlist_by_id(conn: &Connection, playlist_id: &str) -> Result<Option<P
     .map_err(|e| e.to_string())
 }
 
-fn query_radio_favorites(conn: &Connection) -> Result<Vec<RadioStation>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT station_uuid, name, url, favicon, country, tags, bitrate
-             FROM radio_favorites
-             ORDER BY added_at DESC",
-        )
-        .map_err(|e| e.to_string())?;
-
-    collect_rows(&mut stmt, [], |row| {
-        Ok(RadioStation {
-            station_uuid: row.get(0)?,
-            name: row.get(1)?,
-            url: row.get(2)?,
-            favicon: row.get(3)?,
-            country: row.get(4)?,
-            tags: row.get(5)?,
-            bitrate: row.get(6)?,
-        })
-    })
-}
-
 fn query_settings(conn: &Connection) -> Result<HashMap<String, String>, String> {
     let mut stmt = conn
         .prepare("SELECT key, value FROM settings")
@@ -1805,27 +1729,13 @@ mod tests {
     }
 
     #[test]
-    fn persists_settings_and_radio_favorites() {
+    fn persists_settings() {
         let db = Database::from_connection(Connection::open_in_memory().unwrap()).unwrap();
         db.save_setting("theme", "retro-vfd").unwrap();
         db.save_setting("theme", "obsidian").unwrap();
 
-        let station = RadioStation {
-            station_uuid: "uuid-1".into(),
-            name: "Synth Radio".into(),
-            url: "https://example.org/stream.mp3".into(),
-            favicon: None,
-            country: Some("DE".into()),
-            tags: Some("synthwave".into()),
-            bitrate: Some(192),
-        };
-        assert!(db.toggle_radio_favorite(&station).unwrap());
         let snap = db.get_library_snapshot().unwrap();
         assert_eq!(snap.settings.get("theme").map(String::as_str), Some("obsidian"));
-        assert_eq!(snap.radio_favorites.len(), 1);
-
-        assert!(!db.toggle_radio_favorite(&station).unwrap());
-        assert!(db.get_library_snapshot().unwrap().radio_favorites.is_empty());
     }
 
     #[test]

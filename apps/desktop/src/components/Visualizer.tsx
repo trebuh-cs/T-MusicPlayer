@@ -4,7 +4,6 @@ import type { VisualizerStyle } from "../types";
 interface VisualizerProps {
   analyserRef: React.RefObject<AnalyserNode | null>;
   isPlaying: boolean;
-  isRadio: boolean;
   styleMode: VisualizerStyle;
   isRetroVfd: boolean;
 }
@@ -14,7 +13,6 @@ const BAR_COUNT = 20;
 export const Visualizer = memo(function Visualizer({
   analyserRef,
   isPlaying,
-  isRadio,
   styleMode,
   isRetroVfd,
 }: VisualizerProps) {
@@ -65,14 +63,14 @@ export const Visualizer = memo(function Visualizer({
       ctx.clearRect(0, 0, width, height);
 
       const analyser = analyserRef.current;
-      if (analyser && isPlaying && !isRadio) {
+      if (analyser && isPlaying) {
         analyser.getByteFrequencyData(freqData);
       }
 
       for (let i = 0; i < BAR_COUNT; i++) {
         let level = 0.06;
         if (isPlaying) {
-          if (isRadio || !analyser) {
+          if (!analyser) {
             const t = timeMs * 0.005;
             level =
               0.22 +
@@ -117,7 +115,7 @@ export const Visualizer = memo(function Visualizer({
       observer.disconnect();
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [analyserRef, isPlaying, isRadio, styleMode, isRetroVfd]);
+  }, [analyserRef, isPlaying, styleMode, isRetroVfd]);
 
   if (styleMode === "off") return null;
 

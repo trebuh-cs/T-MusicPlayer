@@ -63,16 +63,6 @@ export interface MusicFolder {
   added_at: number;
 }
 
-export interface RadioStation {
-  station_uuid: string;
-  name: string;
-  url: string;
-  favicon: string | null;
-  country: string | null;
-  tags: string | null;
-  bitrate: number | null;
-}
-
 export interface DetectedPlaylistFile {
   name: string;
   path: string;
@@ -113,7 +103,6 @@ export interface LibrarySnapshot {
   tracks: Track[];
   folders: MusicFolder[];
   playlists: Playlist[];
-  radio_favorites: RadioStation[];
   settings: Record<string, string>;
 }
 
@@ -122,7 +111,6 @@ export type ActiveView =
   | { kind: "favorites" }
   | { kind: "auto" }
   | { kind: "playlist"; playlistId: string }
-  | { kind: "radio" }
   | { kind: "sync" };
 
 export type RepeatMode = "off" | "all" | "one";
@@ -134,9 +122,7 @@ export interface EqSettings {
   treble: number; // dB -12..12
 }
 
-export type PlayingItem =
-  | { kind: "track"; track: Track }
-  | { kind: "radio"; station: RadioStation };
+export type PlayingItem = { kind: "track"; track: Track };
 
 import {
   DEFAULT_VISUALIZER_CONFIG,
@@ -177,7 +163,6 @@ export interface DesktopWallpaperPayload {
   config: CinematicConfig;
   themeId: string;
   isPlaying: boolean;
-  isRadio: boolean;
   title: string;
   artist: string;
   coverUrl: string | null;

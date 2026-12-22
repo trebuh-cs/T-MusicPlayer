@@ -52,23 +52,13 @@ export function CinematicOverlay({
   const coverUrl =
     nowPlaying?.kind === "track"
       ? getCoverUrl(nowPlaying.track.cover_hash)
-      : nowPlaying?.kind === "radio"
-      ? nowPlaying.station.favicon
       : null;
 
   const autoTitle =
-    nowPlaying?.kind === "track"
-      ? nowPlaying.track.title
-      : nowPlaying?.kind === "radio"
-      ? nowPlaying.station.name
-      : "T - MusicPlayer";
+    nowPlaying?.kind === "track" ? nowPlaying.track.title : "T - MusicPlayer";
 
   const autoArtist =
-    nowPlaying?.kind === "track"
-      ? nowPlaying.track.artist
-      : nowPlaying?.kind === "radio"
-      ? "Live Internet Radio"
-      : "";
+    nowPlaying?.kind === "track" ? nowPlaying.track.artist : "";
 
   return (
     <div
@@ -125,7 +115,6 @@ export function CinematicOverlay({
           config={config}
           analyserRef={analyserRef}
           isPlaying={isPlaying}
-          isRadio={nowPlaying?.kind === "radio"}
           themeId={themeId}
           coverUrl={coverUrl}
         />
@@ -134,7 +123,7 @@ export function CinematicOverlay({
           config={config}
           title={autoTitle}
           artist={autoArtist}
-          sourceLabel={nowPlaying?.kind === "radio" ? "Internet Radio" : "T - MusicPlayer"}
+          sourceLabel="T - MusicPlayer"
           onMovePosition={onMoveTitlePosition}
         />
       </div>

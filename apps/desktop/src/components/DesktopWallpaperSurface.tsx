@@ -14,7 +14,6 @@ const DEFAULT_PAYLOAD: DesktopWallpaperPayload = {
   config: DEFAULT_CINEMATIC_CONFIG,
   themeId: "tpx",
   isPlaying: false,
-  isRadio: false,
   title: "",
   artist: "",
   coverUrl: null,
@@ -95,7 +94,6 @@ export function DesktopWallpaperSurface() {
         config={payload.config}
         liveFftRef={liveFftRef}
         isPlaying={payload.isPlaying}
-        isRadio={payload.isRadio}
         themeId={payload.themeId}
         coverUrl={payload.coverUrl}
       />
@@ -103,7 +101,7 @@ export function DesktopWallpaperSurface() {
         config={payload.config}
         title={payload.title}
         artist={payload.artist}
-        sourceLabel={payload.isRadio ? "Internet Radio" : "T - MusicPlayer"}
+        sourceLabel="T - MusicPlayer"
       />
     </div>
   );

@@ -103,18 +103,6 @@ pub struct MusicFolder {
     pub added_at: i64,
 }
 
-/// A saved or discovered Internet Radio station.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RadioStation {
-    pub station_uuid: String,
-    pub name: String,
-    pub url: String,
-    pub favicon: Option<String>,
-    pub country: Option<String>,
-    pub tags: Option<String>,
-    pub bitrate: Option<u32>,
-}
-
 /// A playlist file discovered on disk (e.g. inside Windows Media Player playlists folder).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DetectedPlaylistFile {

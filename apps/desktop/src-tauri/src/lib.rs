@@ -172,7 +172,6 @@ pub fn run() {
             commands::set_track_auto_excluded,
             commands::get_auto_playlist_config,
             commands::save_auto_playlist_config,
-            commands::toggle_radio_favorite,
             commands::save_setting,
             commands::import_cinematic_image,
             commands::set_window_fullscreen,

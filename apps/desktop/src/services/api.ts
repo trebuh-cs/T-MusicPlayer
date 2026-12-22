@@ -8,7 +8,6 @@ import type {
   MonitorInfo,
   ParsedPlaylist,
   Playlist,
-  RadioStation,
   ScanReport,
   ServerHealth,
   SyncSummary,
@@ -85,8 +84,6 @@ export const api = {
     invoke<AutoPlaylistConfig>("get_auto_playlist_config"),
   saveAutoPlaylistConfig: (config: AutoPlaylistConfig) =>
     invoke<AutoPlaylistConfig>("save_auto_playlist_config", { config }),
-  toggleRadioFavorite: (station: RadioStation) =>
-    invoke<boolean>("toggle_radio_favorite", { station }),
   saveSetting: (key: string, value: string) =>
     invoke<void>("save_setting", { key, value }),
   importCinematicImage: (path: string) =>
@@ -156,71 +153,3 @@ export const api = {
     invoke<void>("save_text_file", { path, content }),
   readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
 };
-
-// Legal Internet Radio discovery via public Radio Browser mirrors.
-const RADIO_MIRRORS = [
-  "https://de1.api.radio-browser.info/json",
-  "https://at1.api.radio-browser.info/json",
-];
-
-interface RawRadioStation {
-  stationuuid: string;
-  name: string;
-  url_resolved?: string;
-  url?: string;
-  favicon?: string;
-  countrycode?: string;
-  tags?: string;
-  bitrate?: number;
-}
-
-async function fetchRadioMirror(endpoint: string): Promise<RadioStation[]> {
-  let lastError: unknown;
-  for (const base of RADIO_MIRRORS) {
-    try {
-      const response = await fetch(`${base}${endpoint}`, {
-        headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        throw new Error(`Radio API HTTP ${response.status}`);
-      }
-      const raw: RawRadioStation[] = await response.json();
-      return raw
-        .filter((s) => Boolean(s.url_resolved || s.url))
-        .map((s) => ({
-          station_uuid: s.stationuuid,
-          name: (s.name || "Untitled Station").trim(),
-          url: (s.url_resolved || s.url || "").trim(),
-          favicon: s.favicon?.trim() || null,
-          country: s.countrycode?.trim() || null,
-          tags: s.tags?.trim() || null,
-          bitrate: s.bitrate && s.bitrate > 0 ? s.bitrate : null,
-        }));
-    } catch (err) {
-      lastError = err;
-    }
-  }
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Failed to reach Radio Browser directory");
-}
-
-export function getTopRadioStations(limit = 30): Promise<RadioStation[]> {
-  return fetchRadioMirror(
-    `/stations/topvote/${limit}?hidebroken=true`
-  );
-}
-
-export function searchRadioStations(query: string, limit = 30): Promise<RadioStation[]> {
-  const q = encodeURIComponent(query.trim());
-  return fetchRadioMirror(
-    `/stations/search?name=${q}&order=votes&reverse=true&hidebroken=true&limit=${limit}`
-  );
-}
-
-export function getRadioByTag(tag: string, limit = 30): Promise<RadioStation[]> {
-  const t = encodeURIComponent(tag.trim().toLowerCase());
-  return fetchRadioMirror(
-    `/stations/bytag/${t}?order=votes&reverse=true&hidebroken=true&limit=${limit}`
-  );
-}

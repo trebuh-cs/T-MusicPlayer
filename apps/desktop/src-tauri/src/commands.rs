@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use t_music_core::models::{
     AuthResponse, DetectedPlaylistFile, ImportPlaylistReport, ParsedPlaylist, Playlist,
-    RadioStation, ScanReport, ServerHealth, Track,
+    ScanReport, ServerHealth, Track,
 };
 use t_music_core::scanner::{extract_track_metadata, scan_directory};
 use t_music_core::wmp::{export_m3u8, is_supported_playlist_file, parse_playlist_file};
@@ -279,14 +279,6 @@ pub fn save_auto_playlist_config(
     config: t_music_core::models::AutoPlaylistConfig,
 ) -> Result<t_music_core::models::AutoPlaylistConfig, String> {
     db.save_auto_playlist_config(&config)
-}
-
-#[tauri::command]
-pub fn toggle_radio_favorite(
-    db: State<'_, Database>,
-    station: RadioStation,
-) -> Result<bool, String> {
-    db.toggle_radio_favorite(&station)
 }
 
 #[tauri::command]

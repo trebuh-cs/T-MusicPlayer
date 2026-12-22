@@ -6,7 +6,6 @@ import { AutoPlaylistView } from "./components/AutoPlaylistView";
 import { CinematicOverlay } from "./components/CinematicOverlay";
 import { CinematicSettingsModal } from "./components/CinematicSettingsModal";
 import { PlayerBar } from "./components/PlayerBar";
-import { RadioView } from "./components/RadioView";
 import { ServerSyncView } from "./components/ServerSyncView";
 import { Sidebar } from "./components/Sidebar";
 import { ThemeDrawer } from "./components/ThemeDrawer";
@@ -38,7 +37,6 @@ import {
   type MonitorInfo,
   type MusicFolder,
   type Playlist,
-  type RadioStation,
   type RepeatMode,
   type SavedVisualizerTheme,
   type SyncProgressEvent,
@@ -61,7 +59,6 @@ export function App() {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [folders, setFolders] = useState<MusicFolder[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [radioFavorites, setRadioFavorites] = useState<RadioStation[]>([]);
   const [activeView, setActiveView] = useState<ActiveView>({ kind: "library" });
   const [playlistTracks, setPlaylistTracks] = useState<Track[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
@@ -213,7 +210,6 @@ export function App() {
       setTracks(snap.tracks);
       setFolders(snap.folders);
       setPlaylists(snap.playlists);
-      setRadioFavorites(snap.radio_favorites);
 
       const s = snap.settings;
       setServerUrl(s.server_url ?? "");
@@ -555,29 +551,14 @@ export function App() {
   const buildWallpaperPayload = useCallback(
     (overrideConfig?: CinematicConfig): DesktopWallpaperPayload => {
       const np = engine.nowPlaying;
-      const title =
-        np?.kind === "track"
-          ? np.track.title
-          : np?.kind === "radio"
-          ? np.station.name
-          : "";
-      const artist =
-        np?.kind === "track"
-          ? np.track.artist
-          : np?.kind === "radio"
-          ? "Live Internet Radio"
-          : "";
+      const title = np?.kind === "track" ? np.track.title : "";
+      const artist = np?.kind === "track" ? np.track.artist : "";
       const coverUrl =
-        np?.kind === "track"
-          ? getCoverUrl(np.track.cover_hash)
-          : np?.kind === "radio"
-          ? np.station.favicon
-          : null;
+        np?.kind === "track" ? getCoverUrl(np.track.cover_hash) : null;
       return {
         config: overrideConfig ?? cinematicConfig,
         themeId,
         isPlaying: engine.isPlaying,
-        isRadio: np?.kind === "radio",
         title,
         artist,
         coverUrl,
@@ -606,7 +587,7 @@ export function App() {
       if (cancelled) return;
       if (!inFlight) {
         const analyser = engine.analyserRef.current;
-        if (analyser && engine.isPlaying && engine.nowPlaying?.kind !== "radio") {
+        if (analyser && engine.isPlaying) {
           analyser.getByteFrequencyData(freqBuf);
         } else {
           freqBuf.fill(0);
@@ -894,11 +875,6 @@ export function App() {
     engine.playAutoMixTrack(picked);
   }, [autoConfig, engine, recentPlayIds, tracks]);
 
-  const handleToggleRadioFavorite = async (station: RadioStation) => {
-    await api.toggleRadioFavorite(station);
-    await refreshLibrary();
-  };
-
   const handleShufflePlay = (list: Track[]) => {
     if (list.length === 0) return;
     if (!engine.shuffle) engine.toggleShuffle();
@@ -1015,10 +991,6 @@ export function App() {
 
   const activeTrackId =
     engine.nowPlaying?.kind === "track" ? engine.nowPlaying.track.id : null;
-  const activeStationUuid =
-    engine.nowPlaying?.kind === "radio"
-      ? engine.nowPlaying.station.station_uuid
-      : null;
 
   const emptyKind =
     searchQuery.trim().length > 0
@@ -1108,14 +1080,6 @@ export function App() {
                 void handleToggleAutoExcluded(track, excluded)
               }
               onToggleFavorite={(id) => void handleToggleFavorite(id)}
-            />
-          ) : activeView.kind === "radio" ? (
-            <RadioView
-              favorites={radioFavorites}
-              activeStationUuid={activeStationUuid}
-              isPlaying={engine.isPlaying}
-              onPlayStation={engine.playRadio}
-              onToggleFavorite={(s) => void handleToggleRadioFavorite(s)}
             />
           ) : activeView.kind === "sync" ? (
             <ServerSyncView

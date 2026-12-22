@@ -12,7 +12,6 @@ interface CircularVisualizerCanvasProps {
   analyserRef?: React.RefObject<AnalyserNode | null>;
   liveFftRef?: React.RefObject<Uint8Array>;
   isPlaying: boolean;
-  isRadio: boolean;
   themeId: string;
   coverUrl: string | null;
   previewMode?: boolean;
@@ -36,7 +35,6 @@ export const CircularVisualizerCanvas = memo(function CircularVisualizerCanvas({
   analyserRef,
   liveFftRef,
   isPlaying,
-  isRadio,
   themeId,
   coverUrl,
   previewMode = false,
@@ -54,8 +52,6 @@ export const CircularVisualizerCanvas = memo(function CircularVisualizerCanvas({
   configRef.current = config;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
-  const isRadioRef = useRef(isRadio);
-  isRadioRef.current = isRadio;
   const simulateRef = useRef(simulatePreview);
   simulateRef.current = simulatePreview;
 
@@ -182,7 +178,6 @@ export const CircularVisualizerCanvas = memo(function CircularVisualizerCanvas({
       lastTime = now;
 
       const playing = isPlayingRef.current;
-      const radio = isRadioRef.current;
 
       let freqData: Uint8Array | null = null;
       let hasLiveFft = false;
@@ -193,15 +188,14 @@ export const CircularVisualizerCanvas = memo(function CircularVisualizerCanvas({
         for (let i = 0; i < 64; i++) {
           if (freqData[i] > peak) peak = freqData[i];
         }
-        hasLiveFft = peak > 2 && !radio;
-      } else if (analyserRef?.current && playing && !radio) {
+        hasLiveFft = peak > 2;
+      } else if (analyserRef?.current && playing) {
         analyserRef.current.getByteFrequencyData(localFreq);
         freqData = localFreq;
         hasLiveFft = true;
       }
 
-      const useSimulation =
-        !hasLiveFft && ((playing && radio) || (previewMode && simulateRef.current));
+      const useSimulation = !hasLiveFft && previewMode && simulateRef.current;
 
       rendererRef.current!.render({
         ctx,

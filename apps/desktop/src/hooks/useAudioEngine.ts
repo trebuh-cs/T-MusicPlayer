@@ -3,7 +3,6 @@ import { api, getCoverUrl, getStreamUrl } from "../services/api";
 import type {
   EqSettings,
   PlayingItem,
-  RadioStation,
   RepeatMode,
   Track,
   TrackEditDraft,
@@ -42,7 +41,6 @@ export interface AudioEngineState {
   subscribeTime: (listener: () => void) => () => void;
   playTrack: (track: Track, contextQueue?: Track[]) => void;
   playAutoMixTrack: (track: Track) => void;
-  playRadio: (station: RadioStation) => void;
   playNextInQueue: (track: Track) => void;
   enqueueTrack: (track: Track) => void;
   togglePlayPause: () => void;
@@ -114,7 +112,6 @@ export function useAudioEngine(
   }, []);
 
   const localAudioRef = useRef<HTMLAudioElement | null>(null);
-  const radioAudioRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const trackGainNodeRef = useRef<GainNode | null>(null);
@@ -243,27 +240,8 @@ export function useAudioEngine(
     }
   }, []);
 
-  const stopRadioAudio = useCallback(() => {
-    const radioEl = radioAudioRef.current;
-    if (radioEl) {
-      radioEl.pause();
-      radioEl.removeAttribute("src");
-      radioEl.load();
-    }
-  }, []);
-
-  const stopLocalAudio = useCallback(() => {
-    const localEl = localAudioRef.current;
-    if (localEl) {
-      localEl.pause();
-      localEl.removeAttribute("src");
-      localEl.load();
-    }
-  }, []);
-
   const startTrackElement = useCallback(
     (track: Track, isManual = false) => {
-      stopRadioAudio();
       const localEl = localAudioRef.current;
       if (!localEl) return;
 
@@ -305,7 +283,6 @@ export function useAudioEngine(
       applyTrackPlaybackParams,
       ensureLocalGraph,
       resolveEffectiveTrackEdit,
-      stopRadioAudio,
       updateTimeSnapshot,
     ]
   );
@@ -341,42 +318,10 @@ export function useAudioEngine(
     [startTrackElement]
   );
 
-  const playRadio = useCallback(
-    (station: RadioStation) => {
-      setIsAutoMixActive(false);
-      isAutoMixActiveRef.current = false;
-      stopLocalAudio();
-      const radioEl = radioAudioRef.current;
-      if (!radioEl) return;
-
-      setAudioError(null);
-      setIsBuffering(true);
-      updateTimeSnapshot(0, 0);
-      setNowPlaying({ kind: "radio", station });
-
-      radioEl.src = station.url;
-      radioEl.load();
-      radioEl
-        .play()
-        .then(() => {
-          setIsPlaying(true);
-          setIsBuffering(false);
-        })
-        .catch((err) => {
-          setIsPlaying(false);
-          setIsBuffering(false);
-          setAudioError(
-            `Could not connect to "${station.name}": ${err?.message ?? "stream offline"}`
-          );
-        });
-    },
-    [stopLocalAudio, updateTimeSnapshot]
-  );
-
   const playNext = useCallback(
     (manual = true) => {
       const current = nowPlayingRef.current;
-      if (!current || current.kind === "radio") return;
+      if (!current) return;
 
       if (manual) {
         const localEl = localAudioRef.current;
@@ -450,7 +395,7 @@ export function useAudioEngine(
 
   const playPrevious = useCallback(() => {
     const current = nowPlayingRef.current;
-    if (!current || current.kind === "radio") return;
+    if (!current) return;
 
     const edit = resolveEffectiveTrackEdit(current.track);
     const startSec = edit.trim_start_ms > 0 ? edit.trim_start_ms / 1000 : 0;
@@ -477,14 +422,12 @@ export function useAudioEngine(
     const current = nowPlayingRef.current;
     if (!current) return;
 
-    const activeEl = current.kind === "radio" ? radioAudioRef.current : localAudioRef.current;
+    const activeEl = localAudioRef.current;
     if (!activeEl) return;
 
     if (activeEl.paused) {
-      if (current.kind === "track") {
-        ensureLocalGraph();
-        applyTrackPlaybackParams(current.track);
-      }
+      ensureLocalGraph();
+      applyTrackPlaybackParams(current.track);
       void activeEl
         .play()
         .then(() => setIsPlaying(true))
@@ -642,17 +585,13 @@ export function useAudioEngine(
 
   const clearError = useCallback(() => setAudioError(null), []);
 
-  // Create and wire up both HTML5 <audio> elements once on mount.
+  // Create and wire up the HTML5 <audio> element once on mount.
   useEffect(() => {
     const localEl = new Audio();
     localEl.crossOrigin = "anonymous";
     localEl.preload = "auto";
 
-    const radioEl = new Audio();
-    radioEl.preload = "none";
-
     localAudioRef.current = localEl;
-    radioAudioRef.current = radioEl;
 
     const checkTrimEnd = () => {
       const current = nowPlayingRef.current;
@@ -709,19 +648,6 @@ export function useAudioEngine(
       setAudioError("Audio decoding or stream error for this track.");
     };
 
-    const onRadioWaiting = () => setIsBuffering(true);
-    const onRadioPlaying = () => {
-      setIsBuffering(false);
-      setIsPlaying(true);
-    };
-    const onRadioError = () => {
-      setIsBuffering(false);
-      setIsPlaying(false);
-      if (nowPlayingRef.current?.kind === "radio") {
-        setAudioError("Radio stream unavailable or disconnected.");
-      }
-    };
-
     localEl.addEventListener("timeupdate", onTimeUpdate);
     localEl.addEventListener("durationchange", onDurationChange);
     localEl.addEventListener("loadedmetadata", onLocalLoadedMetadata);
@@ -730,17 +656,12 @@ export function useAudioEngine(
     localEl.addEventListener("playing", onLocalPlaying);
     localEl.addEventListener("error", onLocalError);
 
-    radioEl.addEventListener("waiting", onRadioWaiting);
-    radioEl.addEventListener("playing", onRadioPlaying);
-    radioEl.addEventListener("error", onRadioError);
-
     // Lightweight 100ms watcher for accurate end-trim cutoffs while playing.
     const trimInterval = window.setInterval(checkTrimEnd, 100);
 
     return () => {
       window.clearInterval(trimInterval);
       localEl.pause();
-      radioEl.pause();
       localEl.removeEventListener("timeupdate", onTimeUpdate);
       localEl.removeEventListener("durationchange", onDurationChange);
       localEl.removeEventListener("loadedmetadata", onLocalLoadedMetadata);
@@ -748,40 +669,27 @@ export function useAudioEngine(
       localEl.removeEventListener("waiting", onLocalWaiting);
       localEl.removeEventListener("playing", onLocalPlaying);
       localEl.removeEventListener("error", onLocalError);
-      radioEl.removeEventListener("waiting", onRadioWaiting);
-      radioEl.removeEventListener("playing", onRadioPlaying);
-      radioEl.removeEventListener("error", onRadioError);
       void audioCtxRef.current?.close();
     };
   }, [applyTrackPlaybackParams, playNext, resolveEffectiveTrackEdit, updateTimeSnapshot]);
 
-  // Sync volume & mute to both audio elements.
+  // Sync volume & mute to audio element.
   useEffect(() => {
     const effective = isMuted ? 0 : volume;
     if (localAudioRef.current) localAudioRef.current.volume = effective;
-    if (radioAudioRef.current) radioAudioRef.current.volume = effective;
   }, [volume, isMuted]);
 
   // Keep Windows Media Session (media keys / taskbar overlay) updated.
   useEffect(() => {
     if (!("mediaSession" in navigator) || !nowPlaying) return;
 
-    if (nowPlaying.kind === "track") {
-      const cover = getCoverUrl(nowPlaying.track.cover_hash);
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: nowPlaying.track.title,
-        artist: nowPlaying.track.artist,
-        album: nowPlaying.track.album,
-        artwork: cover ? [{ src: cover }] : [],
-      });
-    } else {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: nowPlaying.station.name,
-        artist: "Live Internet Radio",
-        album: nowPlaying.station.tags || "T - MusicPlayer",
-        artwork: nowPlaying.station.favicon ? [{ src: nowPlaying.station.favicon }] : [],
-      });
-    }
+    const cover = getCoverUrl(nowPlaying.track.cover_hash);
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: nowPlaying.track.title,
+      artist: nowPlaying.track.artist,
+      album: nowPlaying.track.album,
+      artwork: cover ? [{ src: cover }] : [],
+    });
 
     navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
     navigator.mediaSession.setActionHandler("play", () => togglePlayPause());
@@ -813,7 +721,6 @@ export function useAudioEngine(
       subscribeTime,
       playTrack,
       playAutoMixTrack,
-      playRadio,
       playNextInQueue,
       enqueueTrack,
       togglePlayPause,
@@ -849,7 +756,6 @@ export function useAudioEngine(
       subscribeTime,
       playTrack,
       playAutoMixTrack,
-      playRadio,
       playNextInQueue,
       enqueueTrack,
       togglePlayPause,

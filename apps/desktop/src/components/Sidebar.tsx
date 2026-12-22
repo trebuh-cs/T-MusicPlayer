@@ -7,7 +7,6 @@ import {
   ListMusic,
   Music2,
   Plus,
-  Radio,
   Server,
   Sparkles,
   Upload,
@@ -155,25 +154,6 @@ export const Sidebar = memo(function Sidebar({
           </span>
           <span className="text-[11px] text-[var(--text-muted)] font-mono-num">
             {isAutoMixActive ? "MIX" : autoEligibleCount}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onSelectView({ kind: "radio" })}
-          className={navItemClass(activeView.kind === "radio")}
-        >
-          <span className="flex items-center gap-2.5">
-            <Radio
-              className="w-4 h-4"
-              style={{
-                color: activeView.kind === "radio" ? "var(--accent)" : undefined,
-              }}
-            />
-            Internet Radio
-          </span>
-          <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)]">
-            Live
           </span>
         </button>
 

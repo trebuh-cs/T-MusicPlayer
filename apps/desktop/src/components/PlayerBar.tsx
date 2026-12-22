@@ -7,7 +7,6 @@ import {
   Music,
   Pause,
   Play,
-  Radio,
   Repeat,
   Repeat1,
   RotateCcw,
@@ -101,20 +100,14 @@ export const PlayerBar = memo(function PlayerBar({
   const [expanded, setExpanded] = useState(false);
 
   const { nowPlaying, isPlaying, isBuffering } = engine;
-  const isRadio = nowPlaying?.kind === "radio";
   const track = nowPlaying?.kind === "track" ? nowPlaying.track : null;
-  const station = nowPlaying?.kind === "radio" ? nowPlaying.station : null;
 
-  const coverUrl = track
-    ? getCoverUrl(track.cover_hash)
-    : station?.favicon || null;
+  const coverUrl = track ? getCoverUrl(track.cover_hash) : null;
 
-  const title = track?.title ?? station?.name ?? "Nothing playing";
+  const title = track?.title ?? "Nothing playing";
   const subtitle = track
     ? `${track.artist} · ${track.album}`
-    : station
-    ? station.tags || station.country || "Live Internet Radio"
-    : "Choose a track or live radio station";
+    : "Choose a track to start playing";
 
   const volPct = Math.round((engine.isMuted ? 0 : engine.volume) * 100);
 
@@ -138,8 +131,6 @@ export const PlayerBar = memo(function PlayerBar({
             <div className="w-64 h-64 md:w-72 md:h-72 mx-auto rounded-2xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl flex items-center justify-center">
               {coverUrl ? (
                 <img src={coverUrl} alt="" className="w-full h-full object-cover" />
-              ) : isRadio ? (
-                <Radio className="w-16 h-16 text-[var(--accent)]" />
               ) : (
                 <Music className="w-16 h-16 text-[var(--text-muted)]" />
               )}
@@ -152,7 +143,7 @@ export const PlayerBar = memo(function PlayerBar({
                     ? `${track.format.toUpperCase()}${
                         track.bitrate_kbps ? ` · ${track.bitrate_kbps} kbps` : ""
                       }`
-                    : "LIVE INTERNET RADIO"}
+                    : "AUDIO"}
                 </span>
                 <h2 className="text-3xl font-bold text-[var(--text-primary)] truncate">
                   {title}
@@ -207,8 +198,6 @@ export const PlayerBar = memo(function PlayerBar({
           >
             {coverUrl ? (
               <img src={coverUrl} alt="" className="w-full h-full object-cover" />
-            ) : isRadio ? (
-              <Radio className="w-5 h-5 text-[var(--accent)]" />
             ) : (
               <Music className="w-5 h-5 text-[var(--text-muted)]" />
             )}
@@ -250,7 +239,6 @@ export const PlayerBar = memo(function PlayerBar({
             <button
               type="button"
               onClick={engine.toggleShuffle}
-              disabled={isRadio}
               title="Shuffle"
               className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-35 ${
                 engine.shuffle
@@ -264,7 +252,7 @@ export const PlayerBar = memo(function PlayerBar({
             <button
               type="button"
               onClick={engine.playPrevious}
-              disabled={!nowPlaying || isRadio}
+              disabled={!nowPlaying}
               title="Previous"
               className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
             >
@@ -294,7 +282,7 @@ export const PlayerBar = memo(function PlayerBar({
             <button
               type="button"
               onClick={() => engine.playNext(true)}
-              disabled={!nowPlaying || isRadio}
+              disabled={!nowPlaying}
               title="Next"
               className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
             >
@@ -304,7 +292,6 @@ export const PlayerBar = memo(function PlayerBar({
             <button
               type="button"
               onClick={engine.cycleRepeat}
-              disabled={isRadio}
               title={`Repeat: ${engine.repeat}`}
               className={`p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-35 ${
                 engine.repeat !== "off"
@@ -321,20 +308,12 @@ export const PlayerBar = memo(function PlayerBar({
           </div>
 
           <div className="w-full max-w-lg flex items-center gap-2.5">
-            {isRadio ? (
-              <div className="w-full flex items-center justify-center gap-2 text-[11px] font-mono-num text-[var(--accent)]">
-                <span className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
-                LIVE RADIO STREAM
-                {station?.bitrate ? ` · ${station.bitrate} kbps` : ""}
-              </div>
-            ) : (
-              <SeekBar
-                subscribeTime={engine.subscribeTime}
-                getTimeSnapshot={engine.getTimeSnapshot}
-                disabled={!nowPlaying}
-                onSeek={engine.seek}
-              />
-            )}
+            <SeekBar
+              subscribeTime={engine.subscribeTime}
+              getTimeSnapshot={engine.getTimeSnapshot}
+              disabled={!nowPlaying}
+              onSeek={engine.seek}
+            />
           </div>
         </div>
 
@@ -344,7 +323,6 @@ export const PlayerBar = memo(function PlayerBar({
             <Visualizer
               analyserRef={engine.analyserRef}
               isPlaying={isPlaying && !cinematicActive}
-              isRadio={Boolean(isRadio)}
               styleMode={visualizerStyle}
               isRetroVfd={isRetroVfd}
             />
@@ -354,7 +332,6 @@ export const PlayerBar = memo(function PlayerBar({
           <div className="relative shrink-0">
             <button
               type="button"
-              disabled={isRadio}
               onClick={() => {
                 setShowSpeed((v) => !v);
                 setShowEq(false);

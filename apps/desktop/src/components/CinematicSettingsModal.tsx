@@ -323,8 +323,6 @@ export function CinematicSettingsModal({
   const coverUrl =
     nowPlaying?.kind === "track"
       ? getCoverUrl(nowPlaying.track.cover_hash)
-      : nowPlaying?.kind === "radio"
-      ? nowPlaying.station.favicon
       : null;
 
   const previewTitle =
@@ -332,8 +330,6 @@ export function CinematicSettingsModal({
       ? config.customTitle
       : nowPlaying?.kind === "track"
       ? nowPlaying.track.title
-      : nowPlaying?.kind === "radio"
-      ? nowPlaying.station.name
       : "Sample Track Title";
 
   const previewArtist =
@@ -341,8 +337,6 @@ export function CinematicSettingsModal({
       ? config.customSubtitle
       : nowPlaying?.kind === "track"
       ? nowPlaying.track.artist
-      : nowPlaying?.kind === "radio"
-      ? "Live Internet Radio"
       : "T - MusicPlayer";
 
   const showEdgeSettings = config.style === "edge-bars" || config.edgeOverlayOnOthers;
@@ -455,7 +449,6 @@ export function CinematicSettingsModal({
                 config={config}
                 analyserRef={analyserRef}
                 isPlaying={isPlaying}
-                isRadio={nowPlaying?.kind === "radio"}
                 themeId={themeId}
                 coverUrl={coverUrl}
                 previewMode
@@ -466,7 +459,7 @@ export function CinematicSettingsModal({
                 config={config}
                 title={previewTitle}
                 artist={previewArtist}
-                sourceLabel={nowPlaying?.kind === "radio" ? "Internet Radio" : "T - MusicPlayer"}
+                sourceLabel="T - MusicPlayer"
                 previewMode
                 onMovePosition={(x, y) =>
                   onChange({
