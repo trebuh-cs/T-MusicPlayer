@@ -55,6 +55,30 @@ interface MusicDao {
     @Query(
         """
         UPDATE tracks
+        SET minorSkipCount = minorSkipCount + 1,
+            statsUpdatedAt = MAX(statsUpdatedAt + 1, :nowSec)
+        WHERE id = :trackId
+        """
+    )
+    suspend fun recordTrackMinorSkip(trackId: String, nowSec: Long)
+
+    @Query(
+        """
+        UPDATE tracks
+        SET playCount = 0,
+            manualPlayCount = 0,
+            skipCount = 0,
+            minorSkipCount = 0,
+            autoExcluded = 0,
+            lastPlayedAt = 0,
+            statsUpdatedAt = 0
+        """
+    )
+    suspend fun resetAllAutoPlaylistStats()
+
+    @Query(
+        """
+        UPDATE tracks
         SET autoExcluded = :excluded,
             statsUpdatedAt = MAX(statsUpdatedAt + 1, :nowSec)
         WHERE id = :trackId

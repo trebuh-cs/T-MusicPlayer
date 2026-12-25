@@ -143,6 +143,7 @@ impl ServerDb {
                 play_count INTEGER NOT NULL DEFAULT 0,
                 manual_play_count INTEGER NOT NULL DEFAULT 0,
                 skip_count INTEGER NOT NULL DEFAULT 0,
+                minor_skip_count INTEGER NOT NULL DEFAULT 0,
                 auto_excluded INTEGER NOT NULL DEFAULT 0,
                 last_played_at INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0,
@@ -156,6 +157,7 @@ impl ServerDb {
                 favorite_boost_factor REAL NOT NULL DEFAULT 3.0,
                 cooldown_enabled INTEGER NOT NULL DEFAULT 1,
                 cooldown_tracks INTEGER NOT NULL DEFAULT 10,
+                stats_reset_at INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0
             );
 
@@ -163,6 +165,13 @@ impl ServerDb {
             SELECT uploaded_by, id, created_at FROM tracks WHERE uploaded_by IS NOT NULL;",
         )
         .map_err(|e| format!("Failed to initialize server schema: {e}"))?;
+
+        for migration in [
+            "ALTER TABLE user_track_stats ADD COLUMN minor_skip_count INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE user_auto_playlist_config ADD COLUMN stats_reset_at INTEGER NOT NULL DEFAULT 0",
+        ] {
+            let _ = conn.execute(migration, []);
+        }
         Ok(())
     }
 
@@ -613,7 +622,7 @@ impl ServerDb {
 
         let mut stats_stmt = conn
             .prepare(
-                "SELECT track_id, play_count, manual_play_count, skip_count, auto_excluded, last_played_at, updated_at
+                "SELECT track_id, play_count, manual_play_count, skip_count, minor_skip_count, auto_excluded, last_played_at, updated_at
                  FROM user_track_stats WHERE user_id = ?1",
             )
             .map_err(|e| e.to_string())?;
@@ -625,9 +634,10 @@ impl ServerDb {
                     play_count: row.get::<_, i64>(1)?.max(0) as u64,
                     manual_play_count: row.get::<_, i64>(2)?.max(0) as u64,
                     skip_count: row.get::<_, i64>(3)?.max(0) as u64,
-                    auto_excluded: row.get::<_, i64>(4)? != 0,
-                    last_played_at: row.get(5)?,
-                    updated_at: row.get(6)?,
+                    minor_skip_count: row.get::<_, i64>(4)?.max(0) as u64,
+                    auto_excluded: row.get::<_, i64>(5)? != 0,
+                    last_played_at: row.get(6)?,
+                    updated_at: row.get(7)?,
                 })
             })
             .map_err(|e| e.to_string())?
@@ -637,7 +647,7 @@ impl ServerDb {
         let auto_playlist_config = conn
             .query_row(
                 "SELECT max_duration_ms, favorite_boost_enabled, favorite_boost_factor,
-                        cooldown_enabled, cooldown_tracks, updated_at
+                        cooldown_enabled, cooldown_tracks, stats_reset_at, updated_at
                  FROM user_auto_playlist_config WHERE user_id = ?1",
                 params![user_id],
                 |row| {
@@ -647,7 +657,8 @@ impl ServerDb {
                         favorite_boost_factor: (row.get::<_, f64>(2)? as f32).clamp(1.5, 10.0),
                         cooldown_enabled: row.get::<_, i64>(3)? != 0,
                         cooldown_tracks: (row.get::<_, i64>(4)? as u32).clamp(10, 50),
-                        updated_at: row.get(5)?,
+                        stats_reset_at: row.get(5)?,
+                        updated_at: row.get(6)?,
                     })
                 },
             )
@@ -860,7 +871,69 @@ impl ServerDb {
             applied_track_edits += 1;
         }
 
+        // Apply Auto Playlist config & stats_reset_at FIRST so stale stats older than a reset
+        // are pruned cleanly and never resurrected by an older client sync.
+        let existing_cfg_meta: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT updated_at, stats_reset_at FROM user_auto_playlist_config WHERE user_id = ?1",
+                params![user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let existing_reset_at = existing_cfg_meta.map(|(_, r)| r).unwrap_or(0);
+        let mut effective_reset_at = existing_reset_at;
+
+        if let Some(cfg) = &req.auto_playlist_config {
+            let incoming_reset = cfg.stats_reset_at.max(0);
+            if incoming_reset > effective_reset_at {
+                effective_reset_at = incoming_reset;
+                tx.execute(
+                    "DELETE FROM user_track_stats WHERE user_id = ?1 AND updated_at < ?2",
+                    params![user_id, effective_reset_at],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            let existing_ts = existing_cfg_meta.map(|(ts, _)| ts);
+            if !existing_ts.is_some_and(|ts| cfg.updated_at < ts) || effective_reset_at > existing_reset_at {
+                let max_dur = cfg.max_duration_ms.map(|v| v as i64);
+                let boost_factor = cfg.favorite_boost_factor.clamp(1.5, 10.0) as f64;
+                let cooldown_tracks = cfg.cooldown_tracks.clamp(10, 50) as i64;
+                let next_updated = cfg.updated_at.max(existing_ts.unwrap_or(0));
+                tx.execute(
+                    "INSERT INTO user_auto_playlist_config (
+                        user_id, max_duration_ms, favorite_boost_enabled,
+                        favorite_boost_factor, cooldown_enabled, cooldown_tracks, stats_reset_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(user_id) DO UPDATE SET
+                        max_duration_ms = excluded.max_duration_ms,
+                        favorite_boost_enabled = excluded.favorite_boost_enabled,
+                        favorite_boost_factor = excluded.favorite_boost_factor,
+                        cooldown_enabled = excluded.cooldown_enabled,
+                        cooldown_tracks = excluded.cooldown_tracks,
+                        stats_reset_at = MAX(user_auto_playlist_config.stats_reset_at, excluded.stats_reset_at),
+                        updated_at = excluded.updated_at",
+                    params![
+                        user_id,
+                        max_dur,
+                        if cfg.favorite_boost_enabled { 1 } else { 0 },
+                        boost_factor,
+                        if cfg.cooldown_enabled { 1 } else { 0 },
+                        cooldown_tracks,
+                        effective_reset_at,
+                        next_updated,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+
         for stats in &req.track_stats {
+            if effective_reset_at > 0 && stats.updated_at < effective_reset_at {
+                continue;
+            }
             let track_exists: bool = tx
                 .query_row(
                     "SELECT 1 FROM tracks WHERE id = ?1",
@@ -874,51 +947,73 @@ impl ServerDb {
                 continue;
             }
 
-            let existing: Option<(i64, i64, i64, i64, i64, i64)> = tx
+            let existing: Option<(i64, i64, i64, i64, i64, i64, i64)> = tx
                 .query_row(
-                    "SELECT play_count, manual_play_count, skip_count, auto_excluded, last_played_at, updated_at
+                    "SELECT play_count, manual_play_count, skip_count, minor_skip_count, auto_excluded, last_played_at, updated_at
                      FROM user_track_stats WHERE user_id = ?1 AND track_id = ?2",
                     params![user_id, stats.track_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
 
-            let (play_count, manual_play_count, skip_count, auto_excluded, last_played_at, updated_at) =
-                if let Some((ex_play, ex_manual, ex_skip, ex_excl, ex_last, ex_ts)) = existing {
-                    let next_excl = if stats.updated_at >= ex_ts {
-                        if stats.auto_excluded { 1 } else { 0 }
-                    } else {
-                        ex_excl
-                    };
-                    (
-                        ex_play.max(stats.play_count as i64),
-                        ex_manual.max(stats.manual_play_count as i64),
-                        ex_skip.max(stats.skip_count as i64),
-                        next_excl,
-                        ex_last.max(stats.last_played_at),
-                        ex_ts.max(stats.updated_at),
-                    )
+            let (
+                play_count,
+                manual_play_count,
+                skip_count,
+                minor_skip_count,
+                auto_excluded,
+                last_played_at,
+                updated_at,
+            ) = if let Some((ex_play, ex_manual, ex_skip, ex_minor, ex_excl, ex_last, ex_ts)) =
+                existing
+            {
+                let next_excl = if stats.updated_at >= ex_ts {
+                    if stats.auto_excluded { 1 } else { 0 }
                 } else {
-                    (
-                        stats.play_count as i64,
-                        stats.manual_play_count as i64,
-                        stats.skip_count as i64,
-                        if stats.auto_excluded { 1 } else { 0 },
-                        stats.last_played_at,
-                        stats.updated_at,
-                    )
+                    ex_excl
                 };
+                (
+                    ex_play.max(stats.play_count as i64),
+                    ex_manual.max(stats.manual_play_count as i64),
+                    ex_skip.max(stats.skip_count as i64),
+                    ex_minor.max(stats.minor_skip_count as i64),
+                    next_excl,
+                    ex_last.max(stats.last_played_at),
+                    ex_ts.max(stats.updated_at),
+                )
+            } else {
+                (
+                    stats.play_count as i64,
+                    stats.manual_play_count as i64,
+                    stats.skip_count as i64,
+                    stats.minor_skip_count as i64,
+                    if stats.auto_excluded { 1 } else { 0 },
+                    stats.last_played_at,
+                    stats.updated_at,
+                )
+            };
 
             tx.execute(
                 "INSERT INTO user_track_stats (
-                    user_id, track_id, play_count, manual_play_count, skip_count,
+                    user_id, track_id, play_count, manual_play_count, skip_count, minor_skip_count,
                     auto_excluded, last_played_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(user_id, track_id) DO UPDATE SET
                     play_count = excluded.play_count,
                     manual_play_count = excluded.manual_play_count,
                     skip_count = excluded.skip_count,
+                    minor_skip_count = excluded.minor_skip_count,
                     auto_excluded = excluded.auto_excluded,
                     last_played_at = excluded.last_played_at,
                     updated_at = excluded.updated_at",
@@ -928,6 +1023,7 @@ impl ServerDb {
                     play_count,
                     manual_play_count,
                     skip_count,
+                    minor_skip_count,
                     auto_excluded,
                     last_played_at,
                     updated_at,
@@ -935,46 +1031,6 @@ impl ServerDb {
             )
             .map_err(|e| e.to_string())?;
             applied_track_stats += 1;
-        }
-
-        if let Some(cfg) = &req.auto_playlist_config {
-            let existing_ts: Option<i64> = tx
-                .query_row(
-                    "SELECT updated_at FROM user_auto_playlist_config WHERE user_id = ?1",
-                    params![user_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-
-            if !existing_ts.is_some_and(|ts| cfg.updated_at < ts) {
-                let max_dur = cfg.max_duration_ms.map(|v| v as i64);
-                let boost_factor = cfg.favorite_boost_factor.clamp(1.5, 10.0) as f64;
-                let cooldown_tracks = cfg.cooldown_tracks.clamp(10, 50) as i64;
-                tx.execute(
-                    "INSERT INTO user_auto_playlist_config (
-                        user_id, max_duration_ms, favorite_boost_enabled,
-                        favorite_boost_factor, cooldown_enabled, cooldown_tracks, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                     ON CONFLICT(user_id) DO UPDATE SET
-                        max_duration_ms = excluded.max_duration_ms,
-                        favorite_boost_enabled = excluded.favorite_boost_enabled,
-                        favorite_boost_factor = excluded.favorite_boost_factor,
-                        cooldown_enabled = excluded.cooldown_enabled,
-                        cooldown_tracks = excluded.cooldown_tracks,
-                        updated_at = excluded.updated_at",
-                    params![
-                        user_id,
-                        max_dur,
-                        if cfg.favorite_boost_enabled { 1 } else { 0 },
-                        boost_factor,
-                        if cfg.cooldown_enabled { 1 } else { 0 },
-                        cooldown_tracks,
-                        cfg.updated_at,
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
-            }
         }
 
         tx.commit().map_err(|e| e.to_string())?;

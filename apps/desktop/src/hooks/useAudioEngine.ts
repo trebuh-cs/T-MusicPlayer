@@ -388,7 +388,7 @@ export function useAudioEngine(
         const elapsedSec = localEl ? Math.max(0, localEl.currentTime - startSec) : 0;
         if (elapsedSec < Math.max(2, Math.min(30, rawDurSec * 0.5))) {
           void api
-            .recordSkip(current.track.id)
+            .recordSkip(current.track.id, isAutoMixActiveRef.current)
             .then((updated) => onTrackSkippedRef.current?.(updated))
             .catch(() => onTrackSkippedRef.current?.(current.track));
         }

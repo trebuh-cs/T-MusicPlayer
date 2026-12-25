@@ -248,7 +248,7 @@ class PlayerController(
     private fun advanceAutoMix(isManualSkip: Boolean) {
         val current = resolveActiveTrack()
         if (isManualSkip && current != null) {
-            recordSkipIfEarly(current)
+            recordSkipIfEarly(current, fromAutoPlaylist = true)
         }
         val settings = repository.settings.value
         val config = settings.toAutoPlaylistConfigDto()
@@ -278,7 +278,7 @@ class PlayerController(
         }
     }
 
-    private fun recordSkipIfEarly(track: TrackEntity) {
+    private fun recordSkipIfEarly(track: TrackEntity, fromAutoPlaylist: Boolean) {
         val ctrl = controller ?: return
         val startMs = track.trimStartMs.coerceAtLeast(0L)
         val rawDurMs = track.trimEndMs?.takeIf { it > startMs }?.let { it - startMs }
@@ -288,7 +288,7 @@ class PlayerController(
         val thresholdMs = minOf(30_000L, (rawDurMs * 0.5).toLong()).coerceAtLeast(2_000L)
         if (elapsedMs < thresholdMs) {
             scope.launch {
-                repository.recordSkip(track.id)
+                repository.recordSkip(track.id, fromAutoPlaylist)
             }
         }
     }
@@ -309,7 +309,7 @@ class PlayerController(
             return
         }
         if (active != null) {
-            recordSkipIfEarly(active)
+            recordSkipIfEarly(active, fromAutoPlaylist = false)
         }
         controller?.seekToNextMediaItem()
     }

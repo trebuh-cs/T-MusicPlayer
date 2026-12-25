@@ -12,6 +12,15 @@ data class AutoMixEntry(
 )
 
 object AutoPlaylistEngine {
+    /**
+     * Weighted skip score:
+     * - Auto Playlist skips (`skipCount`) count as 1.0 full skip.
+     * - Skips outside Auto Playlist (`minorSkipCount`) count as 0.1 skip.
+     */
+    fun effectiveSkipScore(track: TrackEntity): Double {
+        return track.skipCount.coerceAtLeast(0L) + track.minorSkipCount.coerceAtLeast(0L) * 0.1
+    }
+
     fun isEligible(track: TrackEntity, config: AutoPlaylistConfigDto): Boolean {
         if (track.playCount < 1L) return false
         if (track.autoExcluded) return false
@@ -31,7 +40,7 @@ object AutoPlaylistEngine {
 
         val baseWeight =
             1.0 + track.manualPlayCount.coerceAtLeast(0L) * 1.2 + track.playCount.coerceAtLeast(0L) * 0.35
-        val skipPenalty = 1.0 / (1.0 + track.skipCount.coerceAtLeast(0L) * 0.85)
+        val skipPenalty = 1.0 / (1.0 + effectiveSkipScore(track) * 0.85)
         val favFactor = if (config.favoriteBoostEnabled && track.isFavorite) {
             config.favoriteBoostFactor.coerceIn(1.5f, 10.0f).toDouble()
         } else {
@@ -100,7 +109,7 @@ object AutoPlaylistEngine {
             val recentIdx = recentPlayIds.indexOf(track.id)
             val baseWeight =
                 1.0 + track.manualPlayCount.coerceAtLeast(0L) * 1.2 + track.playCount.coerceAtLeast(0L) * 0.35
-            val skipPenalty = 1.0 / (1.0 + track.skipCount.coerceAtLeast(0L) * 0.85)
+            val skipPenalty = 1.0 / (1.0 + effectiveSkipScore(track) * 0.85)
             val favFactor = if (config.favoriteBoostEnabled && track.isFavorite) {
                 config.favoriteBoostFactor.coerceIn(1.5f, 10.0f).toDouble()
             } else {

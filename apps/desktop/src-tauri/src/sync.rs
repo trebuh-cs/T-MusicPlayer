@@ -709,21 +709,27 @@ async fn sync_library_inner(app: &AppHandle, db: &Database) -> Result<SyncSummar
         })
         .collect();
 
+    let local_auto_cfg = db.get_auto_playlist_config().ok();
+    let local_reset_at = local_auto_cfg.as_ref().map(|c| c.stats_reset_at).unwrap_or(0);
+
     let push_track_stats: Vec<SyncTrackStatsPayload> = sync_rows
         .iter()
         .filter_map(|t| {
             t.server_track_id.as_ref().and_then(|sid| {
-                if t.play_count > 0
-                    || t.manual_play_count > 0
-                    || t.skip_count > 0
-                    || t.auto_excluded
-                    || t.stats_updated_at > 0
+                if t.stats_updated_at >= local_reset_at
+                    && (t.play_count > 0
+                        || t.manual_play_count > 0
+                        || t.skip_count > 0
+                        || t.minor_skip_count > 0
+                        || t.auto_excluded
+                        || t.stats_updated_at > 0)
                 {
                     Some(SyncTrackStatsPayload {
                         track_id: sid.clone(),
                         play_count: t.play_count,
                         manual_play_count: t.manual_play_count,
                         skip_count: t.skip_count,
+                        minor_skip_count: t.minor_skip_count,
                         auto_excluded: t.auto_excluded,
                         last_played_at: t.last_played_at,
                         updated_at: t.stats_updated_at,
@@ -735,10 +741,9 @@ async fn sync_library_inner(app: &AppHandle, db: &Database) -> Result<SyncSummar
         })
         .collect();
 
-    let local_auto_cfg = db.get_auto_playlist_config().ok();
     let push_auto_cfg = local_auto_cfg
         .as_ref()
-        .filter(|c| c.updated_at > 0)
+        .filter(|c| c.updated_at > 0 || c.stats_reset_at > 0)
         .cloned();
 
     let push_resp = client
@@ -861,12 +866,14 @@ async fn sync_library_inner(app: &AppHandle, db: &Database) -> Result<SyncSummar
         let _ = db.apply_remote_track_edit_sync(edit)?;
     }
 
-    for stats in &pulled.track_stats {
-        let _ = db.apply_remote_track_stats_sync(stats)?;
-    }
-
+    // Apply remote Auto Playlist config (including stats_reset_at) BEFORE track stats so
+    // any reset epoch wipes stale local counters and filters pre-reset rows.
     if let Some(remote_auto_cfg) = &pulled.auto_playlist_config {
         let _ = db.apply_remote_auto_playlist_config(remote_auto_cfg)?;
+    }
+
+    for stats in &pulled.track_stats {
+        let _ = db.apply_remote_track_stats_sync(stats)?;
     }
 
     db.save_setting("last_sync_at", &pulled.server_time.to_string())?;

@@ -328,6 +328,7 @@ async fn multi_user_auth_upload_dedup_range_stream_and_two_way_sync() {
             play_count: 5,
             manual_play_count: 3,
             skip_count: 1,
+            minor_skip_count: 2,
             auto_excluded: false,
             last_played_at: 1000,
             updated_at: 100,
@@ -339,6 +340,7 @@ async fn multi_user_auth_upload_dedup_range_stream_and_two_way_sync() {
             cooldown_enabled: true,
             cooldown_tracks: 10,
             updated_at: 100,
+            stats_reset_at: 0,
         }),
     };
     let push_a_resp = app
@@ -371,6 +373,7 @@ async fn multi_user_auth_upload_dedup_range_stream_and_two_way_sync() {
             play_count: 2, // lower than existing 5 -> keeps 5
             manual_play_count: 6, // higher than existing 3 -> takes 6
             skip_count: 0, // lower than existing 1 -> keeps 1
+            minor_skip_count: 4, // higher than existing 2 -> takes 4
             auto_excluded: true, // newer updated_at (150 >= 100) -> becomes true
             last_played_at: 900, // lower than 1000 -> keeps 1000
             updated_at: 150,
@@ -382,6 +385,7 @@ async fn multi_user_auth_upload_dedup_range_stream_and_two_way_sync() {
             cooldown_enabled: false,
             cooldown_tracks: 10,
             updated_at: 150,
+            stats_reset_at: 0,
         }),
     };
     let push_a2_resp = app
@@ -422,6 +426,7 @@ async fn multi_user_auth_upload_dedup_range_stream_and_two_way_sync() {
     assert_eq!(pull_a.track_stats[0].play_count, 5);
     assert_eq!(pull_a.track_stats[0].manual_play_count, 6);
     assert_eq!(pull_a.track_stats[0].skip_count, 1);
+    assert_eq!(pull_a.track_stats[0].minor_skip_count, 4);
     assert!(pull_a.track_stats[0].auto_excluded);
     assert_eq!(pull_a.track_stats[0].last_played_at, 1000);
     let pulled_cfg = pull_a.auto_playlist_config.unwrap();
@@ -429,6 +434,64 @@ async fn multi_user_auth_upload_dedup_range_stream_and_two_way_sync() {
     assert!(!pulled_cfg.favorite_boost_enabled);
     assert!((pulled_cfg.favorite_boost_factor - 6.0).abs() < 0.01);
     assert!(!pulled_cfg.cooldown_enabled);
+
+    // Pushing a stats_reset_at epoch clears pre-reset server stats and ignores stale re-pushes.
+    let push_reset = SyncPushRequest {
+        playlists: vec![],
+        favorites: vec![],
+        track_edits: vec![],
+        track_stats: vec![SyncTrackStatsPayload {
+            track_id: uploaded.id.clone(),
+            play_count: 99,
+            manual_play_count: 50,
+            skip_count: 12,
+            minor_skip_count: 7,
+            auto_excluded: true,
+            last_played_at: 150,
+            updated_at: 150, // older than stats_reset_at=200 -> ignored
+        }],
+        auto_playlist_config: Some(AutoPlaylistConfig {
+            max_duration_ms: Some(300_000),
+            favorite_boost_enabled: false,
+            favorite_boost_factor: 6.0,
+            cooldown_enabled: false,
+            cooldown_tracks: 10,
+            updated_at: 200,
+            stats_reset_at: 200,
+        }),
+    };
+    let push_reset_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sync/push")
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth_a.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&push_reset).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(push_reset_resp.status(), StatusCode::OK);
+    let pull_after_reset_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/sync/pull")
+                .header(header::AUTHORIZATION, format!("Bearer {}", auth_a.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let pull_after_reset: SyncPullResponse =
+        serde_json::from_slice(&read_body_bytes(pull_after_reset_resp).await).unwrap();
+    assert!(pull_after_reset.track_stats.is_empty());
+    assert_eq!(
+        pull_after_reset.auto_playlist_config.unwrap().stats_reset_at,
+        200
+    );
 
     // Verify full non-Range stream via ReaderStream returns exact bytes.
     let full_stream_resp = app

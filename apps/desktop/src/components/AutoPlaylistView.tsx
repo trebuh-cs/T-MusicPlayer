@@ -12,7 +12,11 @@ import {
 import { formatDurationMs } from "../hooks/useAudioEngine";
 import { getCoverUrl } from "../services/api";
 import type { AutoPlaylistConfig, Track } from "../types";
-import { rankAutoMixTracks } from "../utils/autoPlaylist";
+import {
+  formatSkipScore,
+  getEffectiveSkipScore,
+  rankAutoMixTracks,
+} from "../utils/autoPlaylist";
 
 interface AutoPlaylistViewProps {
   tracks: Track[];
@@ -25,6 +29,7 @@ interface AutoPlaylistViewProps {
   onUpdateConfig: (next: AutoPlaylistConfig) => void;
   onToggleAutoExcluded: (track: Track, excluded: boolean) => void;
   onToggleFavorite: (trackId: string) => void;
+  onResetAutoStats: () => Promise<void> | void;
 }
 
 export const AutoPlaylistView = memo(function AutoPlaylistView({
@@ -38,8 +43,11 @@ export const AutoPlaylistView = memo(function AutoPlaylistView({
   onUpdateConfig,
   onToggleAutoExcluded,
   onToggleFavorite,
+  onResetAutoStats,
 }: AutoPlaylistViewProps) {
   const [showExcluded, setShowExcluded] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
 
   const ranked = useMemo(
     () => rankAutoMixTracks(tracks, config, recentPlayIds),
@@ -77,6 +85,48 @@ export const AutoPlaylistView = memo(function AutoPlaylistView({
         </div>
 
         <div className="flex items-center gap-2">
+          {confirmReset ? (
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[var(--bg-elevated)] border border-rose-500/40">
+              <span className="text-[11px] text-rose-300 font-medium pl-1">
+                Reset all plays &amp; skips?
+              </span>
+              <button
+                type="button"
+                disabled={isResetting}
+                onClick={async () => {
+                  setIsResetting(true);
+                  try {
+                    await onResetAutoStats();
+                  } finally {
+                    setIsResetting(false);
+                    setConfirmReset(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-500 text-white hover:bg-rose-400 cursor-pointer disabled:opacity-50"
+              >
+                {isResetting ? "Resetting…" : "Confirm"}
+              </button>
+              <button
+                type="button"
+                disabled={isResetting}
+                onClick={() => setConfirmReset(false)}
+                className="px-2 py-1 rounded-full text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              title="Reset all Auto Playlist play counts, skips, cooldowns, and exclusions (keeps playlists & favorites)"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-rose-300 hover:border-rose-500/40 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset Stats
+            </button>
+          )}
+
           <button
             type="button"
             disabled={ranked.length === 0}
@@ -217,8 +267,8 @@ export const AutoPlaylistView = memo(function AutoPlaylistView({
             </button>
           </div>
           <div className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
-            <SlidersHorizontal className="w-3 h-3" />
-            Rules &amp; stats sync automatically between PC &amp; Pixel 7.
+            <SlidersHorizontal className="w-3 h-3 shrink-0" />
+            Auto skips count 1.0 · outside skips count 0.1 · syncs with server &amp; Android.
           </div>
         </div>
       </div>
@@ -340,7 +390,11 @@ export const AutoPlaylistView = memo(function AutoPlaylistView({
 
                   <div className="hidden sm:flex items-center gap-2 text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
                     <span title="Targeted plays">+{track.manual_play_count} picks</span>
-                    <span title="Early skips">−{track.skip_count} skips</span>
+                    <span
+                      title={`Auto Playlist skips: ${track.skip_count} (×1.0) · Outside Auto skips: ${track.minor_skip_count ?? 0} (×0.1)`}
+                    >
+                      −{formatSkipScore(getEffectiveSkipScore(track))} skips
+                    </span>
                     <span
                       className="px-2 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--accent)]"
                       title="Current selection probability"

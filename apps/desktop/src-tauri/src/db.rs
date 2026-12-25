@@ -34,6 +34,7 @@ pub struct LocalTrackSyncRow {
     pub play_count: u64,
     pub manual_play_count: u64,
     pub skip_count: u64,
+    pub minor_skip_count: u64,
     pub auto_excluded: bool,
     pub last_played_at: i64,
     pub stats_updated_at: i64,
@@ -182,6 +183,7 @@ impl Database {
             "ALTER TABLE tracks ADD COLUMN edit_updated_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tracks ADD COLUMN manual_play_count INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tracks ADD COLUMN skip_count INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tracks ADD COLUMN minor_skip_count INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tracks ADD COLUMN auto_excluded INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tracks ADD COLUMN last_played_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tracks ADD COLUMN stats_updated_at INTEGER NOT NULL DEFAULT 0",
@@ -589,7 +591,8 @@ impl Database {
     /// Increments `play_count` (and `manual_play_count` when user-selected) and returns the updated `Track`.
     pub fn record_play(&self, track_id: &str, is_manual: bool) -> Result<Track, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let now = Utc::now().timestamp();
+        let reset_at = read_stats_reset_at(&conn);
+        let now = Utc::now().timestamp().max(reset_at);
         conn.execute(
             "UPDATE tracks
              SET play_count = play_count + 1,
@@ -609,18 +612,32 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
-    /// Increments `skip_count` for a track (when skipped manually early) and returns the updated `Track`.
-    pub fn record_skip(&self, track_id: &str) -> Result<Track, String> {
+    /// Increments skip stats for a track when skipped early:
+    /// - `from_auto_playlist = true` counts as a full skip (`skip_count += 1`, weight 1.0).
+    /// - `from_auto_playlist = false` counts as a minor skip (`minor_skip_count += 1`, weight 0.1).
+    pub fn record_skip(&self, track_id: &str, from_auto_playlist: bool) -> Result<Track, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let now = Utc::now().timestamp();
-        conn.execute(
-            "UPDATE tracks
-             SET skip_count = skip_count + 1,
-                 stats_updated_at = MAX(stats_updated_at + 1, ?1)
-             WHERE id = ?2",
-            params![now, track_id],
-        )
-        .map_err(|e| e.to_string())?;
+        let reset_at = read_stats_reset_at(&conn);
+        let now = Utc::now().timestamp().max(reset_at);
+        if from_auto_playlist {
+            conn.execute(
+                "UPDATE tracks
+                 SET skip_count = skip_count + 1,
+                     stats_updated_at = MAX(stats_updated_at + 1, ?1)
+                 WHERE id = ?2",
+                params![now, track_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute(
+                "UPDATE tracks
+                 SET minor_skip_count = minor_skip_count + 1,
+                     stats_updated_at = MAX(stats_updated_at + 1, ?1)
+                 WHERE id = ?2",
+                params![now, track_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
 
         conn.query_row(
             &format!("SELECT {TRACK_SELECT_COLUMNS} FROM tracks t WHERE t.id = ?1"),
@@ -633,7 +650,8 @@ impl Database {
     /// Sets or clears whether a track is excluded from the weighted Auto Playlist.
     pub fn set_track_auto_excluded(&self, track_id: &str, excluded: bool) -> Result<Track, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let now = Utc::now().timestamp();
+        let reset_at = read_stats_reset_at(&conn);
+        let now = Utc::now().timestamp().max(reset_at);
         conn.execute(
             "UPDATE tracks
              SET auto_excluded = ?1,
@@ -649,6 +667,50 @@ impl Database {
             map_track_row,
         )
         .map_err(|e| e.to_string())
+    }
+
+    /// Resets all Auto Playlist playback/skip/exclusion stats cleanly and advances `stats_reset_at`
+    /// so synced clients and the home server also honor the reset instead of restoring old counters.
+    pub fn reset_auto_playlist_stats(&self) -> Result<AutoPlaylistConfig, String> {
+        let prev = self.get_auto_playlist_config().unwrap_or_default();
+        let now = Utc::now().timestamp();
+        let reset_ts = now.max(prev.stats_reset_at + 1);
+        let next_updated = reset_ts.max(prev.updated_at + 1);
+        let clean = AutoPlaylistConfig {
+            max_duration_ms: prev.max_duration_ms.filter(|&v| v > 0),
+            favorite_boost_enabled: prev.favorite_boost_enabled,
+            favorite_boost_factor: prev.favorite_boost_factor.clamp(1.5, 10.0),
+            cooldown_enabled: prev.cooldown_enabled,
+            cooldown_tracks: prev.cooldown_tracks.clamp(10, 50),
+            updated_at: next_updated,
+            stats_reset_at: reset_ts,
+        };
+        let encoded = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
+
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE tracks
+             SET play_count = 0,
+                 manual_play_count = 0,
+                 skip_count = 0,
+                 minor_skip_count = 0,
+                 auto_excluded = 0,
+                 last_played_at = 0,
+                 stats_updated_at = 0",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM settings WHERE key = 'auto_recent_play_ids'", [])
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES ('auto_playlist_config', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![encoded],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(clean)
     }
 
     /// Reads the synced Auto Playlist configuration from local settings.
@@ -680,28 +742,60 @@ impl Database {
             cooldown_enabled: config.cooldown_enabled,
             cooldown_tracks: config.cooldown_tracks.clamp(10, 50),
             updated_at: now.max(prev.updated_at + 1),
+            stats_reset_at: prev.stats_reset_at.max(config.stats_reset_at),
         };
         let encoded = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
         self.save_setting("auto_playlist_config", &encoded)?;
         Ok(clean)
     }
 
-    /// Applies remote Auto Playlist config pulled from the home server using last-write-wins.
+    /// Applies remote Auto Playlist config pulled from the home server using last-write-wins,
+    /// wiping any pre-reset local track stats whenever `remote.stats_reset_at` advances.
     pub fn apply_remote_auto_playlist_config(
         &self,
         remote: &AutoPlaylistConfig,
     ) -> Result<bool, String> {
         let prev = self.get_auto_playlist_config().unwrap_or_default();
-        if remote.updated_at < prev.updated_at {
+        let reset_advanced = remote.stats_reset_at > prev.stats_reset_at;
+        let next_reset_at = prev.stats_reset_at.max(remote.stats_reset_at);
+
+        if reset_advanced {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE tracks
+                 SET play_count = 0,
+                     manual_play_count = 0,
+                     skip_count = 0,
+                     minor_skip_count = 0,
+                     auto_excluded = 0,
+                     last_played_at = 0,
+                     stats_updated_at = 0
+                 WHERE stats_updated_at < ?1",
+                params![next_reset_at],
+            )
+            .map_err(|e| e.to_string())?;
+            let _ = conn.execute("DELETE FROM settings WHERE key = 'auto_recent_play_ids'", []);
+        }
+
+        if remote.updated_at < prev.updated_at && !reset_advanced {
             return Ok(false);
         }
-        let clean = AutoPlaylistConfig {
-            max_duration_ms: remote.max_duration_ms.filter(|&v| v > 0),
-            favorite_boost_enabled: remote.favorite_boost_enabled,
-            favorite_boost_factor: remote.favorite_boost_factor.clamp(1.5, 10.0),
-            cooldown_enabled: remote.cooldown_enabled,
-            cooldown_tracks: remote.cooldown_tracks.clamp(10, 50),
-            updated_at: remote.updated_at,
+
+        let clean = if remote.updated_at >= prev.updated_at {
+            AutoPlaylistConfig {
+                max_duration_ms: remote.max_duration_ms.filter(|&v| v > 0),
+                favorite_boost_enabled: remote.favorite_boost_enabled,
+                favorite_boost_factor: remote.favorite_boost_factor.clamp(1.5, 10.0),
+                cooldown_enabled: remote.cooldown_enabled,
+                cooldown_tracks: remote.cooldown_tracks.clamp(10, 50),
+                updated_at: remote.updated_at,
+                stats_reset_at: next_reset_at,
+            }
+        } else {
+            AutoPlaylistConfig {
+                stats_reset_at: next_reset_at,
+                ..prev
+            }
         };
         let encoded = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
         self.save_setting("auto_playlist_config", &encoded)?;
@@ -1001,7 +1095,7 @@ impl Database {
                 "SELECT id, file_path, title, artist, album, content_hash,
                         server_track_id, is_remote, is_favorite, favorite_updated_at,
                         edit_speed, edit_gain_db, trim_start_ms, trim_end_ms, edit_updated_at,
-                        play_count, manual_play_count, skip_count, auto_excluded, last_played_at, stats_updated_at
+                        play_count, manual_play_count, skip_count, minor_skip_count, auto_excluded, last_played_at, stats_updated_at
                  FROM tracks",
             )
             .map_err(|e| e.to_string())?;
@@ -1026,9 +1120,10 @@ impl Database {
                 play_count: row.get::<_, i64>(15)?.max(0) as u64,
                 manual_play_count: row.get::<_, i64>(16)?.max(0) as u64,
                 skip_count: row.get::<_, i64>(17)?.max(0) as u64,
-                auto_excluded: row.get::<_, i64>(18)? != 0,
-                last_played_at: row.get(19)?,
-                stats_updated_at: row.get(20)?,
+                minor_skip_count: row.get::<_, i64>(18)?.max(0) as u64,
+                auto_excluded: row.get::<_, i64>(19)? != 0,
+                last_played_at: row.get(20)?,
+                stats_updated_at: row.get(21)?,
             })
         })
     }
@@ -1402,20 +1497,37 @@ impl Database {
         Ok(true)
     }
 
-    /// Merges remote playback stats (monotonic counters + LWW `auto_excluded`) pulled from the server.
+    /// Merges remote playback stats (monotonic counters + LWW `auto_excluded`) pulled from the server,
+    /// ignoring any stats older than the active `stats_reset_at` epoch.
     pub fn apply_remote_track_stats_sync(&self, stats: &SyncTrackStatsPayload) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let existing: Option<(String, i64, i64, i64, i64, i64, i64)> = conn
+        let reset_at = read_stats_reset_at(&conn);
+        if stats.updated_at < reset_at {
+            return Ok(false);
+        }
+
+        let existing: Option<(String, i64, i64, i64, i64, i64, i64, i64)> = conn
             .query_row(
-                "SELECT id, play_count, manual_play_count, skip_count, auto_excluded, last_played_at, stats_updated_at
+                "SELECT id, play_count, manual_play_count, skip_count, minor_skip_count, auto_excluded, last_played_at, stats_updated_at
                  FROM tracks WHERE server_track_id = ?1",
                 params![stats.track_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| e.to_string())?;
 
-        let Some((local_id, ex_play, ex_manual, ex_skip, ex_excl, ex_last, ex_ts)) = existing else {
+        let Some((local_id, ex_play, ex_manual, ex_skip, ex_minor, ex_excl, ex_last, ex_ts)) = existing else {
             return Ok(false);
         };
 
@@ -1430,14 +1542,16 @@ impl Database {
              SET play_count = ?1,
                  manual_play_count = ?2,
                  skip_count = ?3,
-                 auto_excluded = ?4,
-                 last_played_at = ?5,
-                 stats_updated_at = ?6
-             WHERE id = ?7",
+                 minor_skip_count = ?4,
+                 auto_excluded = ?5,
+                 last_played_at = ?6,
+                 stats_updated_at = ?7
+             WHERE id = ?8",
             params![
                 ex_play.max(stats.play_count as i64),
                 ex_manual.max(stats.manual_play_count as i64),
                 ex_skip.max(stats.skip_count as i64),
+                ex_minor.max(stats.minor_skip_count as i64),
                 next_excl,
                 ex_last.max(stats.last_played_at),
                 ex_ts.max(stats.updated_at),
@@ -1571,17 +1685,18 @@ impl Database {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
-        let (rem_path, rem_remote, rem_fav, rem_plays, rem_manual, rem_skips, rem_srv): (
+        let (rem_path, rem_remote, rem_fav, rem_plays, rem_manual, rem_skips, rem_minor_skips, rem_srv): (
             String,
             bool,
             bool,
             i64,
             i64,
             i64,
+            i64,
             Option<String>,
         ) = tx
             .query_row(
-                "SELECT file_path, is_remote, is_favorite, play_count, manual_play_count, skip_count, server_track_id
+                "SELECT file_path, is_remote, is_favorite, play_count, manual_play_count, skip_count, minor_skip_count, server_track_id
                  FROM tracks WHERE id = ?1",
                 params![remove_id],
                 |r| {
@@ -1593,6 +1708,7 @@ impl Database {
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
                     ))
                 },
             )
@@ -1647,14 +1763,16 @@ impl Database {
                  play_count = play_count + ?2,
                  manual_play_count = manual_play_count + ?3,
                  skip_count = skip_count + ?4,
-                 server_track_id = COALESCE(server_track_id, ?5),
-                 stats_updated_at = ?6
-             WHERE id = ?7",
+                 minor_skip_count = minor_skip_count + ?5,
+                 server_track_id = COALESCE(server_track_id, ?6),
+                 stats_updated_at = ?7
+             WHERE id = ?8",
             params![
                 if rem_fav { 1 } else { 0 },
                 rem_plays.max(0),
                 rem_manual.max(0),
                 rem_skips.max(0),
+                rem_minor_skips.max(0),
                 rem_srv,
                 now,
                 keep_id,
@@ -1710,10 +1828,24 @@ const TRACK_SELECT_COLUMNS: &str = "
     t.id, t.file_path, t.title, t.artist, t.album, t.album_artist,
     t.track_number, t.disc_number, t.year, t.genre, t.duration_ms,
     t.format, t.bitrate_kbps, t.file_size, t.modified_at, t.cover_hash,
-    t.play_count, t.manual_play_count, t.skip_count, t.auto_excluded, t.last_played_at,
+    t.play_count, t.manual_play_count, t.skip_count, t.minor_skip_count, t.auto_excluded, t.last_played_at,
     t.is_favorite, t.added_at,
     t.edit_speed, t.edit_gain_db, t.trim_start_ms, t.trim_end_ms, t.loudness_lufs
 ";
+
+fn read_stats_reset_at(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = 'auto_playlist_config'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_str::<AutoPlaylistConfig>(&raw).ok())
+    .map(|cfg| cfg.stats_reset_at)
+    .unwrap_or(0)
+}
 
 fn map_track_row(row: &Row<'_>) -> rusqlite::Result<Track> {
     Ok(Track {
@@ -1736,15 +1868,16 @@ fn map_track_row(row: &Row<'_>) -> rusqlite::Result<Track> {
         play_count: row.get::<_, i64>(16)? as u64,
         manual_play_count: row.get::<_, i64>(17)?.max(0) as u64,
         skip_count: row.get::<_, i64>(18)?.max(0) as u64,
-        auto_excluded: row.get::<_, i64>(19)? != 0,
-        last_played_at: row.get(20)?,
-        is_favorite: row.get::<_, i64>(21)? != 0,
-        added_at: row.get(22)?,
-        edit_speed: row.get::<_, f64>(23)? as f32,
-        edit_gain_db: row.get::<_, f64>(24)? as f32,
-        trim_start_ms: row.get::<_, i64>(25)?.max(0) as u64,
-        trim_end_ms: row.get::<_, Option<i64>>(26)?.map(|v| v.max(0) as u64),
-        loudness_lufs: row.get::<_, Option<f64>>(27)?.map(|v| v as f32),
+        minor_skip_count: row.get::<_, i64>(19)?.max(0) as u64,
+        auto_excluded: row.get::<_, i64>(20)? != 0,
+        last_played_at: row.get(21)?,
+        is_favorite: row.get::<_, i64>(22)? != 0,
+        added_at: row.get(23)?,
+        edit_speed: row.get::<_, f64>(24)? as f32,
+        edit_gain_db: row.get::<_, f64>(25)? as f32,
+        trim_start_ms: row.get::<_, i64>(26)?.max(0) as u64,
+        trim_end_ms: row.get::<_, Option<i64>>(27)?.map(|v| v.max(0) as u64),
+        loudness_lufs: row.get::<_, Option<f64>>(28)?.map(|v| v as f32),
     })
 }
 
@@ -1916,8 +2049,12 @@ mod tests {
         let played = db.record_play(&id1, true).unwrap();
         assert_eq!(played.play_count, 1);
         assert_eq!(played.manual_play_count, 1);
-        let skipped = db.record_skip(&id1).unwrap();
-        assert_eq!(skipped.skip_count, 1);
+        let skipped_auto = db.record_skip(&id1, true).unwrap();
+        assert_eq!(skipped_auto.skip_count, 1);
+        assert_eq!(skipped_auto.minor_skip_count, 0);
+        let skipped_minor = db.record_skip(&id1, false).unwrap();
+        assert_eq!(skipped_minor.skip_count, 1);
+        assert_eq!(skipped_minor.minor_skip_count, 1);
         let excluded = db.set_track_auto_excluded(&id1, true).unwrap();
         assert!(excluded.auto_excluded);
 
@@ -1928,11 +2065,40 @@ mod tests {
             cooldown_enabled: true,
             cooldown_tracks: 10,
             updated_at: 0,
+            stats_reset_at: 0,
         };
         let saved_cfg = db.save_auto_playlist_config(&cfg).unwrap();
         assert_eq!(saved_cfg.max_duration_ms, Some(420_000));
         assert!((saved_cfg.favorite_boost_factor - 5.5).abs() < 0.01);
         assert!(saved_cfg.updated_at > 0);
+
+        let reset_cfg = db.reset_auto_playlist_stats().unwrap();
+        assert!(reset_cfg.stats_reset_at > 0);
+        let after_reset = db.get_library_snapshot().unwrap();
+        let t1_after = after_reset.tracks.iter().find(|t| t.id == id1).unwrap();
+        assert_eq!(t1_after.play_count, 0);
+        assert_eq!(t1_after.skip_count, 0);
+        assert_eq!(t1_after.minor_skip_count, 0);
+        assert!(!t1_after.auto_excluded);
+        assert!(t1_after.is_favorite); // favorites preserved across Auto Playlist reset
+
+        // Stale remote stats older than stats_reset_at must be ignored.
+        db.set_track_server_id(&id1, "srv-reset-check").unwrap();
+        let stale_stats = SyncTrackStatsPayload {
+            track_id: "srv-reset-check".to_string(),
+            play_count: 99,
+            manual_play_count: 50,
+            skip_count: 10,
+            minor_skip_count: 5,
+            auto_excluded: true,
+            last_played_at: reset_cfg.stats_reset_at - 10,
+            updated_at: reset_cfg.stats_reset_at - 1,
+        };
+        assert!(!db.apply_remote_track_stats_sync(&stale_stats).unwrap());
+        let after_stale = db.get_library_snapshot().unwrap();
+        let t1_stale = after_stale.tracks.iter().find(|t| t.id == id1).unwrap();
+        assert_eq!(t1_stale.play_count, 0);
+        assert_eq!(t1_stale.skip_count, 0);
     }
 
     #[test]

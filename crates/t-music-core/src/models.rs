@@ -45,6 +45,8 @@ pub struct Track {
     #[serde(default)]
     pub skip_count: u64,
     #[serde(default)]
+    pub minor_skip_count: u64,
+    #[serde(default)]
     pub auto_excluded: bool,
     #[serde(default)]
     pub last_played_at: i64,
@@ -306,6 +308,8 @@ pub struct SyncTrackStatsPayload {
     #[serde(default)]
     pub skip_count: u64,
     #[serde(default)]
+    pub minor_skip_count: u64,
+    #[serde(default)]
     pub auto_excluded: bool,
     #[serde(default)]
     pub last_played_at: i64,
@@ -327,6 +331,8 @@ pub struct AutoPlaylistConfig {
     #[serde(default = "default_cooldown_tracks")]
     pub cooldown_tracks: u32,
     #[serde(default)]
+    pub stats_reset_at: i64,
+    #[serde(default)]
     pub updated_at: i64,
 }
 
@@ -338,6 +344,7 @@ impl Default for AutoPlaylistConfig {
             favorite_boost_factor: 3.0,
             cooldown_enabled: true,
             cooldown_tracks: 10,
+            stats_reset_at: 0,
             updated_at: 0,
         }
     }

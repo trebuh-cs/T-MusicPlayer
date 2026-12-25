@@ -276,8 +276,19 @@ pub fn record_play(
 }
 
 #[tauri::command]
-pub fn record_skip(db: State<'_, Database>, track_id: String) -> Result<Track, String> {
-    db.record_skip(&track_id)
+pub fn record_skip(
+    db: State<'_, Database>,
+    track_id: String,
+    from_auto_playlist: Option<bool>,
+) -> Result<Track, String> {
+    db.record_skip(&track_id, from_auto_playlist.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn reset_auto_playlist_stats(
+    db: State<'_, Database>,
+) -> Result<t_music_core::models::AutoPlaylistConfig, String> {
+    db.reset_auto_playlist_stats()
 }
 
 #[tauri::command]

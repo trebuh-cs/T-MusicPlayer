@@ -7,7 +7,24 @@ export const DEFAULT_AUTO_PLAYLIST_CONFIG: AutoPlaylistConfig = {
   cooldown_enabled: true,
   cooldown_tracks: 10,
   updated_at: 0,
+  stats_reset_at: 0,
 };
+
+/**
+ * Weighted skip score:
+ * - Skips during Auto Playlist (`skip_count`) count as 1.0 full skip.
+ * - Skips outside Auto Playlist (`minor_skip_count`) count as 0.1 skip.
+ */
+export function getEffectiveSkipScore(track: Track): number {
+  const autoSkips = Math.max(0, track.skip_count || 0);
+  const minorSkips = Math.max(0, track.minor_skip_count ?? 0);
+  return Math.round((autoSkips + minorSkips * 0.1) * 10) / 10;
+}
+
+export function formatSkipScore(score: number): string {
+  const rounded = Math.round(score * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
 
 export function isTrackEligibleForAutoPlaylist(
   track: Track,
@@ -49,7 +66,7 @@ export function computeAutoPlaylistWeight(
 
   const baseWeight =
     1.0 + track.manual_play_count * 1.2 + Math.max(0, track.play_count) * 0.35;
-  const skipPenalty = 1.0 / (1.0 + Math.max(0, track.skip_count) * 0.85);
+  const skipPenalty = 1.0 / (1.0 + getEffectiveSkipScore(track) * 0.85);
   const favFactor =
     config.favorite_boost_enabled && track.is_favorite
       ? Math.max(1.5, Math.min(10.0, config.favorite_boost_factor))
@@ -126,7 +143,7 @@ export function rankAutoMixTracks(
     const recentIdx = recentPlayIds.indexOf(track.id);
     const baseWeight =
       1.0 + track.manual_play_count * 1.2 + Math.max(0, track.play_count) * 0.35;
-    const skipPenalty = 1.0 / (1.0 + Math.max(0, track.skip_count) * 0.85);
+    const skipPenalty = 1.0 / (1.0 + getEffectiveSkipScore(track) * 0.85);
     const favFactor =
       config.favorite_boost_enabled && track.is_favorite
         ? Math.max(1.5, Math.min(10.0, config.favorite_boost_factor))

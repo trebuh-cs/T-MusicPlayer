@@ -174,6 +174,7 @@ pub fn run() {
             commands::toggle_favorite,
             commands::record_play,
             commands::record_skip,
+            commands::reset_auto_playlist_stats,
             commands::set_track_auto_excluded,
             commands::get_auto_playlist_config,
             commands::save_auto_playlist_config,

@@ -78,8 +78,10 @@ export const api = {
     invoke<boolean>("toggle_favorite", { trackId }),
   recordPlay: (trackId: string, isManual = false) =>
     invoke<Track>("record_play", { trackId, isManual }),
-  recordSkip: (trackId: string) =>
-    invoke<Track>("record_skip", { trackId }),
+  recordSkip: (trackId: string, fromAutoPlaylist = false) =>
+    invoke<Track>("record_skip", { trackId, fromAutoPlaylist }),
+  resetAutoPlaylistStats: () =>
+    invoke<AutoPlaylistConfig>("reset_auto_playlist_stats"),
   setTrackAutoExcluded: (trackId: string, excluded: boolean) =>
     invoke<Track>("set_track_auto_excluded", { trackId, excluded }),
   getAutoPlaylistConfig: () =>

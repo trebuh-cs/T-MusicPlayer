@@ -94,6 +94,7 @@ data class SyncTrackStatsDto(
     @SerialName("play_count") val playCount: Long = 0L,
     @SerialName("manual_play_count") val manualPlayCount: Long = 0L,
     @SerialName("skip_count") val skipCount: Long = 0L,
+    @SerialName("minor_skip_count") val minorSkipCount: Long = 0L,
     @SerialName("auto_excluded") val autoExcluded: Boolean = false,
     @SerialName("last_played_at") val lastPlayedAt: Long = 0L,
     @SerialName("updated_at") val updatedAt: Long = 0L,
@@ -107,6 +108,7 @@ data class AutoPlaylistConfigDto(
     @SerialName("cooldown_enabled") val cooldownEnabled: Boolean = true,
     @SerialName("cooldown_tracks") val cooldownTracks: Int = 10,
     @SerialName("updated_at") val updatedAt: Long = 0L,
+    @SerialName("stats_reset_at") val statsResetAt: Long = 0L,
 )
 
 @Serializable

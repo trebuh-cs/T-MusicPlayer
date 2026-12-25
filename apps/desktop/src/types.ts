@@ -18,6 +18,7 @@ export interface Track {
   play_count: number;
   manual_play_count: number;
   skip_count: number;
+  minor_skip_count?: number;
   auto_excluded: boolean;
   last_played_at: number;
   is_favorite: boolean;
@@ -36,6 +37,7 @@ export interface AutoPlaylistConfig {
   cooldown_enabled: boolean;
   cooldown_tracks: number;
   updated_at: number;
+  stats_reset_at?: number;
 }
 
 export interface TrackEditDraft {

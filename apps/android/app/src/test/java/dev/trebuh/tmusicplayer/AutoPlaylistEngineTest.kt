@@ -17,6 +17,7 @@ class AutoPlaylistEngineTest {
         playCount: Long = 1L,
         manualPlayCount: Long = 0L,
         skipCount: Long = 0L,
+        minorSkipCount: Long = 0L,
         autoExcluded: Boolean = false,
         isFavorite: Boolean = false,
         durationMs: Long = 180_000L,
@@ -31,6 +32,7 @@ class AutoPlaylistEngineTest {
         playCount = playCount,
         manualPlayCount = manualPlayCount,
         skipCount = skipCount,
+        minorSkipCount = minorSkipCount,
         autoExcluded = autoExcluded,
         isFavorite = isFavorite,
     )
@@ -81,14 +83,19 @@ class AutoPlaylistEngineTest {
         val plain = track("plain", playCount = 2L)
         val favored = track("fav", playCount = 2L, isFavorite = true)
         val skippedLots = track("skip", playCount = 2L, skipCount = 10L)
+        val oneAutoSkip = track("oneAuto", playCount = 2L, skipCount = 1L)
+        val tenMinorSkips = track("tenMinor", playCount = 2L, minorSkipCount = 10L)
         val targeted = track("manual", playCount = 5L, manualPlayCount = 5L)
 
         val wPlain = AutoPlaylistEngine.computeWeight(plain, baseCfg, emptyList())
         val wFav = AutoPlaylistEngine.computeWeight(favored, baseCfg, emptyList())
         val wSkip = AutoPlaylistEngine.computeWeight(skippedLots, baseCfg, emptyList())
+        val wOneAuto = AutoPlaylistEngine.computeWeight(oneAutoSkip, baseCfg, emptyList())
+        val wTenMinor = AutoPlaylistEngine.computeWeight(tenMinorSkips, baseCfg, emptyList())
         val wManual = AutoPlaylistEngine.computeWeight(targeted, baseCfg, emptyList())
 
         assertEquals(wPlain * 5.0, wFav, 0.001)
+        assertEquals(wOneAuto, wTenMinor, 0.0001)
         assertTrue(wManual > wPlain)
         assertTrue(wSkip < wPlain)
 

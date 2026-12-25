@@ -36,6 +36,7 @@ data class TrackEntity(
     val playCount: Long = 0L,
     val manualPlayCount: Long = 0L,
     val skipCount: Long = 0L,
+    val minorSkipCount: Long = 0L,
     val autoExcluded: Boolean = false,
     val lastPlayedAt: Long = 0L,
     val statsUpdatedAt: Long = 0L,

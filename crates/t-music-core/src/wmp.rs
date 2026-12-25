@@ -562,6 +562,7 @@ mod tests {
             play_count: 0,
             manual_play_count: 0,
             skip_count: 0,
+            minor_skip_count: 0,
             auto_excluded: false,
             last_played_at: 0,
             is_favorite: false,

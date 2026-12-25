@@ -211,11 +211,14 @@ class SyncRepository(
 
             val statsToPush = localTracks
                 .filter {
-                    it.playCount > 0L ||
-                        it.manualPlayCount > 0L ||
-                        it.skipCount > 0L ||
-                        it.autoExcluded ||
-                        it.statsUpdatedAt > 0L
+                    it.statsUpdatedAt >= current.autoStatsResetAt && (
+                        it.playCount > 0L ||
+                            it.manualPlayCount > 0L ||
+                            it.skipCount > 0L ||
+                            it.minorSkipCount > 0L ||
+                            it.autoExcluded ||
+                            it.statsUpdatedAt > 0L
+                        )
                 }
                 .map { tr ->
                     SyncTrackStatsDto(
@@ -223,13 +226,15 @@ class SyncRepository(
                         playCount = tr.playCount,
                         manualPlayCount = tr.manualPlayCount,
                         skipCount = tr.skipCount,
+                        minorSkipCount = tr.minorSkipCount,
                         autoExcluded = tr.autoExcluded,
                         lastPlayedAt = tr.lastPlayedAt,
                         updatedAt = tr.statsUpdatedAt,
                     )
                 }
 
-            val autoCfgToPush = current.toAutoPlaylistConfigDto().takeIf { it.updatedAt > 0L }
+            val autoCfgToPush = current.toAutoPlaylistConfigDto()
+                .takeIf { it.updatedAt > 0L || it.statsResetAt > 0L }
 
             var pushedPlaylists = 0
             var pushedFavorites = 0
@@ -270,6 +275,12 @@ class SyncRepository(
             val remoteEditByTrackId = pull.trackEdits.associateBy { it.trackId }
             val remoteStatsByTrackId = pull.trackStats.associateBy { it.trackId }
             val pulledTrackIds = pull.tracks.map { it.id }.toSet()
+
+            val remoteResetAt = pull.autoPlaylistConfig?.statsResetAt ?: 0L
+            val effectiveResetAt = maxOf(current.autoStatsResetAt, remoteResetAt)
+            if (remoteResetAt > current.autoStatsResetAt) {
+                prefs.clearRecentPlayIds()
+            }
 
             // Remove offline audio for tracks that no longer exist on the server.
             for (local in localTracks) {
@@ -331,16 +342,20 @@ class SyncRepository(
                     else -> 0L
                 }
 
-                val remoteStats = remoteStatsByTrackId[dto.id]
-                val resolvedPlayCount = maxOf(existing?.playCount ?: 0L, remoteStats?.playCount ?: 0L)
-                val resolvedManualCount = maxOf(existing?.manualPlayCount ?: 0L, remoteStats?.manualPlayCount ?: 0L)
-                val resolvedSkipCount = maxOf(existing?.skipCount ?: 0L, remoteStats?.skipCount ?: 0L)
-                val resolvedLastPlayed = maxOf(existing?.lastPlayedAt ?: 0L, remoteStats?.lastPlayedAt ?: 0L)
-                val localStatsTs = existing?.statsUpdatedAt ?: 0L
-                val remoteStatsTs = remoteStats?.updatedAt ?: 0L
+                val rawRemoteStats = remoteStatsByTrackId[dto.id]
+                val validRemoteStats = rawRemoteStats?.takeIf { it.updatedAt >= effectiveResetAt }
+                val validLocalStats = existing?.takeIf { it.statsUpdatedAt >= effectiveResetAt }
+
+                val resolvedPlayCount = maxOf(validLocalStats?.playCount ?: 0L, validRemoteStats?.playCount ?: 0L)
+                val resolvedManualCount = maxOf(validLocalStats?.manualPlayCount ?: 0L, validRemoteStats?.manualPlayCount ?: 0L)
+                val resolvedSkipCount = maxOf(validLocalStats?.skipCount ?: 0L, validRemoteStats?.skipCount ?: 0L)
+                val resolvedMinorSkipCount = maxOf(validLocalStats?.minorSkipCount ?: 0L, validRemoteStats?.minorSkipCount ?: 0L)
+                val resolvedLastPlayed = maxOf(validLocalStats?.lastPlayedAt ?: 0L, validRemoteStats?.lastPlayedAt ?: 0L)
+                val localStatsTs = validLocalStats?.statsUpdatedAt ?: 0L
+                val remoteStatsTs = validRemoteStats?.updatedAt ?: 0L
                 val resolvedAutoExcluded = when {
-                    remoteStats != null && remoteStatsTs >= localStatsTs -> remoteStats.autoExcluded
-                    else -> existing?.autoExcluded ?: false
+                    validRemoteStats != null && remoteStatsTs >= localStatsTs -> validRemoteStats.autoExcluded
+                    else -> validLocalStats?.autoExcluded ?: false
                 }
                 val resolvedStatsTs = maxOf(localStatsTs, remoteStatsTs)
 
@@ -372,6 +387,7 @@ class SyncRepository(
                     playCount = resolvedPlayCount,
                     manualPlayCount = resolvedManualCount,
                     skipCount = resolvedSkipCount,
+                    minorSkipCount = resolvedMinorSkipCount,
                     autoExcluded = resolvedAutoExcluded,
                     lastPlayedAt = resolvedLastPlayed,
                     statsUpdatedAt = resolvedStatsTs,
@@ -428,7 +444,11 @@ class SyncRepository(
             pull.autoPlaylistConfig?.let { remoteCfg ->
                 val localTs = prefs.settings.value.autoConfigUpdatedAt
                 if (remoteCfg.updatedAt >= localTs) {
-                    prefs.setAutoPlaylistConfig(remoteCfg)
+                    prefs.setAutoPlaylistConfig(remoteCfg.copy(statsResetAt = effectiveResetAt))
+                } else if (effectiveResetAt > prefs.settings.value.autoStatsResetAt) {
+                    prefs.setAutoPlaylistConfig(
+                        prefs.settings.value.toAutoPlaylistConfigDto().copy(statsResetAt = effectiveResetAt)
+                    )
                 }
             }
 
@@ -526,27 +546,50 @@ class SyncRepository(
 
     suspend fun recordPlay(trackId: String, isManual: Boolean) {
         prefs.recordRecentPlayId(trackId)
-        dao.recordTrackPlay(trackId, if (isManual) 1L else 0L, nowEpochSeconds())
+        val ts = maxOf(nowEpochSeconds(), prefs.settings.value.autoStatsResetAt)
+        dao.recordTrackPlay(trackId, if (isManual) 1L else 0L, ts)
         scheduleAutoSync(delayMs = 4000L)
     }
 
-    suspend fun recordSkip(trackId: String) {
-        dao.recordTrackSkip(trackId, nowEpochSeconds())
+    suspend fun recordSkip(trackId: String, fromAutoPlaylist: Boolean = false) {
+        val ts = maxOf(nowEpochSeconds(), prefs.settings.value.autoStatsResetAt)
+        if (fromAutoPlaylist) {
+            dao.recordTrackSkip(trackId, ts)
+        } else {
+            dao.recordTrackMinorSkip(trackId, ts)
+        }
         scheduleAutoSync(delayMs = 4000L)
     }
 
     suspend fun setTrackAutoExcluded(trackId: String, excluded: Boolean) {
-        dao.updateTrackAutoExcluded(trackId, excluded, nowEpochSeconds())
+        val ts = maxOf(nowEpochSeconds(), prefs.settings.value.autoStatsResetAt)
+        dao.updateTrackAutoExcluded(trackId, excluded, ts)
+        scheduleAutoSync()
+    }
+
+    suspend fun resetAutoPlaylistStats() {
+        val prev = prefs.settings.value
+        val resetTs = maxOf(nowEpochSeconds(), prev.autoStatsResetAt + 1L)
+        val nextUpdated = maxOf(resetTs, prev.autoConfigUpdatedAt + 1L)
+        dao.resetAllAutoPlaylistStats()
+        prefs.clearRecentPlayIds()
+        prefs.setAutoPlaylistConfig(
+            prev.toAutoPlaylistConfigDto().copy(
+                updatedAt = nextUpdated,
+                statsResetAt = resetTs,
+            )
+        )
         scheduleAutoSync()
     }
 
     fun saveAutoPlaylistConfig(config: AutoPlaylistConfigDto) {
-        val prevTs = prefs.settings.value.autoConfigUpdatedAt
+        val prev = prefs.settings.value
         val clean = config.copy(
             maxDurationMs = config.maxDurationMs?.takeIf { it > 0L },
             favoriteBoostFactor = config.favoriteBoostFactor.coerceIn(1.5f, 10.0f),
             cooldownTracks = config.cooldownTracks.coerceIn(10, 50),
-            updatedAt = maxOf(nowEpochSeconds(), prevTs + 1L),
+            updatedAt = maxOf(nowEpochSeconds(), prev.autoConfigUpdatedAt + 1L),
+            statsResetAt = maxOf(prev.autoStatsResetAt, config.statsResetAt),
         )
         prefs.setAutoPlaylistConfig(clean)
         scheduleAutoSync()

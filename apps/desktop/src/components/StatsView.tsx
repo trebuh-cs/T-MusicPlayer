@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { getCoverUrl } from "../services/api";
 import type { Playlist, Track } from "../types";
+import { formatSkipScore, getEffectiveSkipScore } from "../utils/autoPlaylist";
 
 interface StatsViewProps {
   tracks: Track[];
@@ -80,7 +81,7 @@ export function StatsView({
     for (const t of tracks) {
       totalPlays += t.play_count;
       totalManualPlays += t.manual_play_count;
-      totalSkips += t.skip_count;
+      totalSkips += getEffectiveSkipScore(t);
       estimatedListenMs += t.play_count * (t.duration_ms || 0);
       totalLibraryMs += t.duration_ms || 0;
       totalLibraryBytes += t.file_size || 0;
@@ -128,8 +129,12 @@ export function StatsView({
       .slice(0, 10);
 
     const mostSkipped = [...tracks]
-      .filter((t) => t.skip_count > 0)
-      .sort((a, b) => b.skip_count - a.skip_count || a.play_count - b.play_count)
+      .filter((t) => getEffectiveSkipScore(t) > 0)
+      .sort(
+        (a, b) =>
+          getEffectiveSkipScore(b) - getEffectiveSkipScore(a) ||
+          a.play_count - b.play_count
+      )
       .slice(0, 8);
 
     const recentlyPlayed = [...tracks]
@@ -211,7 +216,7 @@ export function StatsView({
           {
             label: "Completion Rate",
             value: `${stats.completionRate}%`,
-            sub: `${stats.totalSkips} total skips`,
+            sub: `${formatSkipScore(stats.totalSkips)} weighted skips`,
             icon: TrendingUp,
           },
           {
@@ -471,8 +476,11 @@ export function StatsView({
                     <div className="text-xs font-medium text-[var(--text-primary)] truncate">
                       {t.title}
                     </div>
-                    <div className="text-[10px] text-[var(--text-muted)]">
-                      {t.skip_count} skips · {t.play_count} plays
+                    <div
+                      className="text-[10px] text-[var(--text-muted)]"
+                      title={`Auto Playlist skips: ${t.skip_count} (×1.0) · Outside Auto skips: ${t.minor_skip_count ?? 0} (×0.1)`}
+                    >
+                      {formatSkipScore(getEffectiveSkipScore(t))} skips · {t.play_count} plays
                     </div>
                   </div>
                   <button

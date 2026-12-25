@@ -23,6 +23,7 @@ data class UserSettings(
     val autoCooldownEnabled: Boolean = true,
     val autoCooldownTracks: Int = 10,
     val autoConfigUpdatedAt: Long = 0L,
+    val autoStatsResetAt: Long = 0L,
     val recentPlayIds: List<String> = emptyList(),
 ) {
     val isLoggedIn: Boolean
@@ -35,6 +36,7 @@ data class UserSettings(
         cooldownEnabled = autoCooldownEnabled,
         cooldownTracks = autoCooldownTracks,
         updatedAt = autoConfigUpdatedAt,
+        statsResetAt = autoStatsResetAt,
     )
 }
 
@@ -64,6 +66,7 @@ class AppPreferences(context: Context) {
             autoCooldownEnabled = prefs.getBoolean(KEY_AUTO_COOLDOWN_ENABLED, true),
             autoCooldownTracks = prefs.getInt(KEY_AUTO_COOLDOWN_TRACKS, 10).coerceIn(10, 50),
             autoConfigUpdatedAt = prefs.getLong(KEY_AUTO_CONFIG_UPDATED_AT, 0L),
+            autoStatsResetAt = prefs.getLong(KEY_AUTO_STATS_RESET_AT, 0L),
             recentPlayIds = rawRecent.split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(25),
         )
     }
@@ -127,7 +130,13 @@ class AppPreferences(context: Context) {
             .putBoolean(KEY_AUTO_COOLDOWN_ENABLED, config.cooldownEnabled)
             .putInt(KEY_AUTO_COOLDOWN_TRACKS, config.cooldownTracks.coerceIn(10, 50))
             .putLong(KEY_AUTO_CONFIG_UPDATED_AT, config.updatedAt)
+            .putLong(KEY_AUTO_STATS_RESET_AT, maxOf(prefs.getLong(KEY_AUTO_STATS_RESET_AT, 0L), config.statsResetAt))
             .apply()
+        _settings.value = readSettings()
+    }
+
+    fun clearRecentPlayIds() {
+        prefs.edit().remove(KEY_RECENT_PLAY_IDS).apply()
         _settings.value = readSettings()
     }
 
@@ -155,6 +164,7 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_COOLDOWN_ENABLED = "auto_cooldown_enabled"
         private const val KEY_AUTO_COOLDOWN_TRACKS = "auto_cooldown_tracks"
         private const val KEY_AUTO_CONFIG_UPDATED_AT = "auto_config_updated_at"
+        private const val KEY_AUTO_STATS_RESET_AT = "auto_stats_reset_at"
         private const val KEY_RECENT_PLAY_IDS = "recent_play_ids"
 
         fun normalizeServerUrl(raw: String): String {

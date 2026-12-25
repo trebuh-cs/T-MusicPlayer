@@ -924,6 +924,21 @@ export function App() {
     [scheduleAutoSync]
   );
 
+  const handleResetAutoStats = useCallback(async () => {
+    try {
+      const resetCfg = await api.resetAutoPlaylistStats();
+      setAutoConfig(resetCfg);
+      setRecentPlayIds([]);
+      await refreshLibrary(false);
+      scheduleAutoSync();
+      setBannerMsg(
+        "Auto Playlist stats reset cleanly (playlists & favorites kept). Auto skips now count 1.0; outside skips count 0.1."
+      );
+    } catch (err) {
+      setBannerMsg(String(err));
+    }
+  }, [refreshLibrary, scheduleAutoSync]);
+
   const handleStartAutoMix = useCallback(() => {
     const currentId =
       engine.nowPlaying?.kind === "track" ? engine.nowPlaying.track.id : null;
@@ -1161,6 +1176,7 @@ export function App() {
                 void handleToggleAutoExcluded(track, excluded)
               }
               onToggleFavorite={(id) => void handleToggleFavorite(id)}
+              onResetAutoStats={handleResetAutoStats}
             />
           ) : activeView.kind === "stats" ? (
             <StatsView
