@@ -14,6 +14,7 @@ pub struct ServerConfig {
     pub music_dir: PathBuf,
     pub downloads_dir: PathBuf,
     pub jwt_secret: String,
+    pub jwt_ttl_days: i64,
     pub admin_username: Option<String>,
     pub admin_password: Option<String>,
     pub allow_registration: bool,
@@ -44,6 +45,12 @@ impl ServerConfig {
             None => load_or_generate_jwt_secret(&data_dir)?,
         };
 
+        let jwt_ttl_days = env::var("JWT_TTL_DAYS")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(3650)
+            .clamp(1, 36500);
+
         let admin_username = non_empty_env("ADMIN_USERNAME");
         let admin_password = non_empty_env("ADMIN_PASSWORD");
         let allow_registration = env::var("ALLOW_REGISTRATION")
@@ -58,6 +65,7 @@ impl ServerConfig {
             music_dir,
             downloads_dir,
             jwt_secret,
+            jwt_ttl_days,
             admin_username,
             admin_password,
             allow_registration,

@@ -319,6 +319,12 @@ async fn sync_library_inner(app: &AppHandle, db: &Database) -> Result<SyncSummar
             .map_err(|e| format!("Hash check failed: {e}"))?;
 
         if !resp.status().is_success() {
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                return Err(
+                    "Session expired (HTTP 401) — open Server Sync, sign out, and sign back in."
+                        .to_string(),
+                );
+            }
             return Err(format!("Server returned HTTP {} on hash check", resp.status()));
         }
         let checked = resp
@@ -761,6 +767,12 @@ async fn sync_library_inner(app: &AppHandle, db: &Database) -> Result<SyncSummar
         .map_err(|e| format!("Sync push failed: {e}"))?;
 
     if !push_resp.status().is_success() {
+        if push_resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(
+                "Session expired (HTTP 401) — open Server Sync, sign out, and sign back in."
+                    .to_string(),
+            );
+        }
         return Err(format!("Sync push rejected (HTTP {})", push_resp.status()));
     }
     let _push_ack = push_resp
@@ -791,6 +803,12 @@ async fn sync_library_inner(app: &AppHandle, db: &Database) -> Result<SyncSummar
         .map_err(|e| format!("Sync pull failed: {e}"))?;
 
     if !pull_resp.status().is_success() {
+        if pull_resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(
+                "Session expired (HTTP 401) — open Server Sync, sign out, and sign back in."
+                    .to_string(),
+            );
+        }
         return Err(format!("Sync pull failed (HTTP {})", pull_resp.status()));
     }
     let pulled = pull_resp

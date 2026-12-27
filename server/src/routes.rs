@@ -167,7 +167,7 @@ async fn register(
         .create_user(username, &password_hash)
         .map_err(|e| (StatusCode::CONFLICT, e))?;
 
-    let token = sign_token(&state.config.jwt_secret, &user)
+    let token = sign_token(&state.config.jwt_secret, &user, state.config.jwt_ttl_days)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     Ok((StatusCode::CREATED, Json(AuthResponse { token, user })))
@@ -196,7 +196,7 @@ async fn login(
         ));
     }
 
-    let token = sign_token(&state.config.jwt_secret, &user)
+    let token = sign_token(&state.config.jwt_secret, &user, state.config.jwt_ttl_days)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     Ok(Json(AuthResponse { token, user }))

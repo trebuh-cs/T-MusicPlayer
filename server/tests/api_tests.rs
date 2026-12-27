@@ -37,6 +37,7 @@ fn temp_test_state(invite_code: Option<&str>) -> (AppState, PathBuf) {
         music_dir,
         downloads_dir,
         jwt_secret: "unit_test_secret_0123456789abcdef".to_string(),
+        jwt_ttl_days: 3650,
         admin_username: None,
         admin_password: None,
         allow_registration: true,

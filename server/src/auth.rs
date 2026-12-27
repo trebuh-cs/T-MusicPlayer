@@ -49,9 +49,9 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
         .is_ok()
 }
 
-/// Issues an HS256 JWT valid for 30 days.
-pub fn sign_token(secret: &str, user: &UserProfile) -> Result<String, String> {
-    let exp = (Utc::now() + Duration::days(30)).timestamp() as usize;
+/// Issues an HS256 JWT valid for `ttl_days` (defaults to 10 years / 3650 days).
+pub fn sign_token(secret: &str, user: &UserProfile, ttl_days: i64) -> Result<String, String> {
+    let exp = (Utc::now() + Duration::days(ttl_days.clamp(1, 36500))).timestamp() as usize;
     let claims = Claims {
         sub: user.id.clone(),
         username: user.username.clone(),
